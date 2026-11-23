@@ -1,13 +1,122 @@
 #!/bin/bash
-# Instructor-only Landscape demo; sourced by orchestrate.sh.
+# Landscape service (menu 10); sourced by orchestrate.sh. Supports two profiles:
+#   - demo:     server + 3 auto-registered demo clients (Ubuntu releases from versions.env);
+#   - training: empty server (0 demo clients, auto-accept with registration key) with
+#               exported CA and a ready-to-run register-node.sh script for participants.
 
 LANDSCAPE_VM="lab-landscape"
 LANDSCAPE_FQDN="landscape.demo.internal"
 LANDSCAPE_CLIENT_PREFIX="lab-landscape-client"
 LANDSCAPE_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/landscape"
 LANDSCAPE_SETTINGS="${LANDSCAPE_STATE_DIR}/settings.env"
+LANDSCAPE_CA_FILE="${LANDSCAPE_STATE_DIR}/landscape-ca.pem"
+LANDSCAPE_REGISTER_SCRIPT="${LANDSCAPE_STATE_DIR}/register-node.sh"
+LANDSCAPE_PARTICIPANT_GUIDE="${LANDSCAPE_STATE_DIR}/participant-instructions.txt"
+
+LANDSCAPE_VM_CPU="${LANDSCAPE_VM_CPU:-2}"
+LANDSCAPE_VM_MEMORY_GIB="${LANDSCAPE_VM_MEMORY_GIB:-8}"
+LANDSCAPE_VM_DISK_GIB="${LANDSCAPE_VM_DISK_GIB:-40}"
 
 landscape_lxc() { lxc --project default "$@" </dev/null; }
+
+landscape_component_for_profile() {
+    if [[ "${1:-demo}" == "training" ]]; then
+        echo "landscape-training"
+    else
+        echo "landscape-demo"
+    fi
+}
+
+landscape_saved_profile() {
+    local owner=""
+    if [[ -f "$LANDSCAPE_SETTINGS" ]]; then
+        (
+            # shellcheck source=/dev/null
+            source "$LANDSCAPE_SETTINGS"
+            echo "${PROFILE:-demo}"
+        )
+        return 0
+    fi
+    owner="$(landscape_lxc config get "local:${LANDSCAPE_VM}" user.lab-automation.component 2>/dev/null)" || owner=""
+    case "$owner" in
+        landscape-training) echo "training" ;;
+        landscape-demo) echo "demo" ;;
+    esac
+}
+
+landscape_validate_sizing() {
+    local var value
+    for var in LANDSCAPE_VM_CPU LANDSCAPE_VM_MEMORY_GIB LANDSCAPE_VM_DISK_GIB; do
+        case "$var" in
+            LANDSCAPE_VM_CPU) value="$LANDSCAPE_VM_CPU" ;;
+            LANDSCAPE_VM_MEMORY_GIB) value="$LANDSCAPE_VM_MEMORY_GIB" ;;
+            LANDSCAPE_VM_DISK_GIB) value="$LANDSCAPE_VM_DISK_GIB" ;;
+        esac
+        if ! [[ "$value" =~ ^[1-9][0-9]*$ ]]; then
+            log_warn "${var} must be a positive whole number (got '${value}')."
+            return 1
+        fi
+    done
+}
+
+# Chooses the profile on first install; reruns reuse the saved profile without asking.
+# Returns 2 when the user chooses 0 (Cancel).
+landscape_read_profile() {
+    local saved="" reply=""
+    if [[ -f "$LANDSCAPE_SETTINGS" ]]; then
+        saved="$(landscape_saved_profile)" || return 1
+        if [[ -n "${LANDSCAPE_PROFILE:-}" && "$LANDSCAPE_PROFILE" != "$saved" ]]; then
+            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${LANDSCAPE_PROFILE}'."
+            return 1
+        fi
+        LANDSCAPE_PROFILE="$saved"
+        return 0
+    fi
+
+    if [[ -n "${LANDSCAPE_PROFILE:-}" ]]; then
+        case "$LANDSCAPE_PROFILE" in
+            demo | training) return 0 ;;
+            *)
+                log_warn "LANDSCAPE_PROFILE must be 'demo' or 'training' (got '${LANDSCAPE_PROFILE}')."
+                return 1
+                ;;
+        esac
+    fi
+
+    print_section "Landscape Profile"
+    echo "  1) Demo (server + Ubuntu ${LANDSCAPE_CLIENT_RELEASES//,//} demo clients)"
+    echo "  2) Training (empty server; participants register their own nodes)"
+    echo "  0) Cancel"
+    echo ""
+    while true; do
+        if ! read -r -p "Select profile [1]: " reply; then
+            LANDSCAPE_PROFILE="demo"
+            return 0
+        fi
+        reply="${reply//[[:space:]]/}"
+        case "$reply" in
+            "" | 1 | demo)
+                LANDSCAPE_PROFILE="demo"
+                return 0
+                ;;
+            2 | training)
+                LANDSCAPE_PROFILE="training"
+                return 0
+                ;;
+            0)
+                echo "Cancelled."
+                return 2
+                ;;
+            *)
+                if ! stdin_is_tty; then
+                    log_warn "Invalid Landscape profile '${reply}'. Enter 1 (demo) or 2 (training)."
+                    return 1
+                fi
+                echo "Invalid selection. Enter 1, 2 or 0."
+                ;;
+        esac
+    done
+}
 
 # Runs inside an instance; prints "not attached", "attached; enabled: ..." or, with "detach", "detached".
 LANDSCAPE_PRO_PY='
@@ -40,10 +149,23 @@ landscape_read_pro_token() {
 landscape_status() { landscape_lxc list "local:^${1}$" -c s -f csv; }
 
 landscape_owned() {
-    local owner
-    owner="$(landscape_lxc config get "local:$1" user.lab-automation.component)" || return 1
-    if [[ "$owner" != "landscape-demo" ]]; then
-        log_warn "$1 is not owned by this Landscape demo; refusing to change it."
+    local name="$1" expected="${2:-}" owner=""
+    owner="$(landscape_lxc config get "local:${name}" user.lab-automation.component)" || return 1
+    if [[ -n "$expected" ]]; then
+        [[ "$owner" == "$expected" ]] && return 0
+        if [[ "$owner" == "landscape-demo" && "$expected" == "landscape-training" ]]; then
+            log_warn "${name} belongs to the Landscape demo profile; destroy it from menu 8 before installing the training profile."
+            return 1
+        fi
+        if [[ "$owner" == "landscape-training" && "$expected" == "landscape-demo" ]]; then
+            log_warn "${name} belongs to the Landscape training profile; destroy it from menu 8 before installing the demo profile."
+            return 1
+        fi
+        log_warn "${name} is not owned by this Landscape ${PROFILE:-demo}; refusing to change it."
+        return 1
+    fi
+    if [[ "$owner" != "landscape-demo" && "$owner" != "landscape-training" ]]; then
+        log_warn "${name} is not owned by this Landscape demo; refusing to change it."
         return 1
     fi
 }
@@ -54,16 +176,30 @@ landscape_random_secret() {
 }
 
 landscape_prepare_settings() {
-    local password key
+    local profile="${LANDSCAPE_PROFILE:-demo}" saved="" password="" key=""
+    case "$profile" in
+        demo | training) ;;
+        *)
+            log_warn "Unsupported Landscape profile '${profile}'."
+            return 1
+            ;;
+    esac
     mkdir -p "$LANDSCAPE_STATE_DIR" || return 1
     chmod 700 "$LANDSCAPE_STATE_DIR" || return 1
-    [[ -f "$LANDSCAPE_SETTINGS" ]] && return 0
+    if [[ -f "$LANDSCAPE_SETTINGS" ]]; then
+        saved="$(landscape_saved_profile)" || return 1
+        if [[ -n "${LANDSCAPE_PROFILE:-}" && "$LANDSCAPE_PROFILE" != "$saved" ]]; then
+            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${LANDSCAPE_PROFILE}'."
+            return 1
+        fi
+        return 0
+    fi
     password="$(landscape_random_secret)" || return 1
     key="$(landscape_random_secret)" || return 1
     (
         umask 077
-        printf 'FQDN=%q\nADMIN_EMAIL=%q\nADMIN_PASSWORD=%q\nREGISTRATION_KEY=%q\n' \
-            "$LANDSCAPE_FQDN" "instructor@landscape.internal" \
+        printf 'PROFILE=%q\nFQDN=%q\nADMIN_EMAIL=%q\nADMIN_PASSWORD=%q\nREGISTRATION_KEY=%q\n' \
+            "$profile" "$LANDSCAPE_FQDN" "instructor@landscape.internal" \
             "$password" "$key" \
             > "$LANDSCAPE_SETTINGS"
     )
@@ -96,10 +232,11 @@ sys.exit("No global IPv4 address found for " + sys.argv[1])
 }
 
 landscape_ensure_instance() {
-    local name="$1" kind="$2" image="$3" _ ip
+    local name="$1" kind="$2" image="$3" _ ip component
     local -a options=()
+    component="$(landscape_component_for_profile "${PROFILE:-demo}")"
     if landscape_lxc info "local:${name}" >/dev/null 2>&1; then
-        landscape_owned "$name" || return 1
+        landscape_owned "$name" "$component" || return 1
         if [[ "$(landscape_status "$name")" != "RUNNING" ]]; then
             landscape_lxc start "local:${name}" || return 1
         fi
@@ -109,13 +246,13 @@ landscape_ensure_instance() {
             return 1
         }
         if [[ "$kind" == "server" ]]; then
-            options=(--vm -c limits.cpu=2 -c limits.memory=8GiB -d "root,size=40GiB")
+            options=(--vm -c "limits.cpu=${LANDSCAPE_VM_CPU}" -c "limits.memory=${LANDSCAPE_VM_MEMORY_GIB}GiB" -d "root,size=${LANDSCAPE_VM_DISK_GIB}GiB")
         else
             options=(-c limits.cpu=1 -c limits.memory=512MiB -d "root,size=8GiB")
         fi
         landscape_lxc launch "$image" "local:${name}" \
             --network "$LXD_NETWORK_NAME" --storage "$LXD_STORAGE_POOL" \
-            -c user.lab-automation.component=landscape-demo "${options[@]}" || return 1
+            -c "user.lab-automation.component=${component}" "${options[@]}" || return 1
     fi
     landscape_wait_agent "$name" || return 1
     [[ "$kind" == "server" ]] || return 0
@@ -187,21 +324,142 @@ landscape_client_exec() {
     return "${PIPESTATUS[0]}"
 }
 
+landscape_write_training_files() {
+    local ip="$1" ca_content=""
+    landscape_lxc file pull "local:${LANDSCAPE_VM}/etc/ssl/certs/landscape_server_ca.crt" "$LANDSCAPE_CA_FILE" || return 1
+    chmod 600 "$LANDSCAPE_CA_FILE" || return 1
+    ca_content="$(cat "$LANDSCAPE_CA_FILE")" || return 1
+    (
+        umask 077
+        cat > "$LANDSCAPE_REGISTER_SCRIPT" <<EOF
+#!/bin/bash
+# Registers a participant MicroCloud node with the shared Landscape training server.
+# Usage: sudo bash register-node.sh <lab_id>   (for example: sudo bash register-node.sh student01)
+set -euo pipefail
+
+if (( EUID != 0 )); then
+    echo "Run this script with sudo: sudo bash \$0 <lab_id>" >&2
+    exit 1
+fi
+
+LAB_ID="\${1:-}"
+if [[ ! "\$LAB_ID" =~ ^[a-z0-9][a-z0-9-]{0,31}\$ ]]; then
+    echo "Usage: sudo bash \$0 <lab_id>  (lowercase letters, digits and hyphens, e.g. student01)" >&2
+    exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+if ! dpkg-query -W -f='\${db:Status-Status}' landscape-client 2>/dev/null | grep -qx installed; then
+    apt-get -q -o DPkg::Lock::Timeout=600 update
+    apt-get -y -q -o DPkg::Lock::Timeout=600 install landscape-client ca-certificates
+fi
+
+if ! grep -qF "${ip} ${FQDN}" /etc/hosts; then
+    printf '%s %s\n' "${ip}" "${FQDN}" >> /etc/hosts
+fi
+
+install -d -m 0755 /etc/landscape
+cat > /etc/landscape/server.pem <<'CA_EOF'
+${ca_content}
+CA_EOF
+chmod 0644 /etc/landscape/server.pem
+
+if landscape-config --is-registered >/dev/null 2>&1; then
+    echo "\$(hostname) is already registered with Landscape."
+    exit 0
+fi
+
+landscape-config --silent --account-name standalone \\
+    --computer-title "\$(hostname)" \\
+    --url "https://${FQDN}/message-system" --ping-url "http://${FQDN}/ping" \\
+    --ssl-public-key /etc/landscape/server.pem --registration-key="${REGISTRATION_KEY}" \\
+    --tags "\$LAB_ID" --script-users root --include-manager-plugins ScriptExecution
+
+echo "Registered \$(hostname) with Landscape (tag: \${LAB_ID}). Inventory may take 1-2 minutes to appear."
+EOF
+        chmod 700 "$LANDSCAPE_REGISTER_SCRIPT"
+        cat > "$LANDSCAPE_PARTICIPANT_GUIDE" <<EOF
+Landscape ${LANDSCAPE_RELEASE} Training — Participant Quick Guide
+==================================================
+
+Landscape Web UI:  https://${ip}/   (accept the self-signed certificate)
+Shared Login:      ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}
+Registration key:  ${REGISTRATION_KEY}
+Register script:   ${LANDSCAPE_REGISTER_SCRIPT}
+
+Follow the "Optional Lab: Landscape Fleet Management" tasks in the training document.
+Copy register-node.sh to your MicroCloud member (or paste its contents) and run it
+with your own lab name (for example student01):
+
+  sudo bash register-node.sh <YOUR_LAB_ID>
+
+Nodes registered with the key are accepted automatically. Always filter Instances
+by your own tag (tag:<YOUR_LAB_ID>) and make changes only on your own nodes.
+EOF
+    )
+}
+
 landscape_instances() {
-    landscape_lxc list local: user.lab-automation.component=landscape-demo -c n -f csv
+    local component="${1:-}" profile=""
+    if [[ -n "$component" ]]; then
+        landscape_lxc list local: "user.lab-automation.component=${component}" -c n -f csv
+        return $?
+    fi
+    profile="$(landscape_saved_profile)"
+    if [[ -n "$profile" ]]; then
+        landscape_lxc list local: "user.lab-automation.component=$(landscape_component_for_profile "$profile")" -c n -f csv
+        return $?
+    fi
+    {
+        landscape_lxc list local: user.lab-automation.component=landscape-demo -c n -f csv
+        landscape_lxc list local: user.lab-automation.component=landscape-training -c n -f csv
+    } | awk 'NF && !seen[$0]++'
 }
 
 landscape_install() {
-    local ip release client pro missing_pro=0
+    local ip release client pro missing_pro=0 rc=0 already_configured=false
     local -a clients=() releases=()
     if [[ ! -f "$LANDSCAPE_SETTINGS" ]] && landscape_lxc info "local:${LANDSCAPE_VM}" >/dev/null 2>&1; then
         log_warn "The Landscape instance exists but saved settings are missing; refusing to replace its credentials."
         return 1
     fi
+    landscape_validate_sizing || return 1
+    [[ -f "$LANDSCAPE_SETTINGS" ]] && already_configured=true
+    landscape_read_profile || rc=$?
+    if (( rc == 2 )); then
+        return 0
+    fi
+    (( rc == 0 )) || return 1
+    if [[ "$already_configured" == "true" ]]; then
+        log_info "Using saved Landscape profile: ${LANDSCAPE_PROFILE} (destroy from menu 8 to switch profiles)."
+    fi
     landscape_prepare_settings || return 1
-    landscape_read_pro_token
     # shellcheck source=/dev/null
     source "$LANDSCAPE_SETTINGS"
+    PROFILE="${PROFILE:-${LANDSCAPE_PROFILE:-demo}}"
+    if [[ "$PROFILE" == "training" ]]; then
+        landscape_ensure_instance "$LANDSCAPE_VM" server "$LANDSCAPE_VM_IMAGE" || return 1
+        ip="$(landscape_ip "$LANDSCAPE_VM")" || return 1
+        if ! landscape_run_setup "$ip"; then
+            log_warn "Fix the reported problem and rerun menu 10; existing resources are kept."
+            return 1
+        fi
+        landscape_check_web "$ip" || return 1
+        landscape_write_training_files "$ip" || return 1
+        log_success "Landscape ${LANDSCAPE_RELEASE} training server is ready."
+        print_section "Landscape training"
+        print_kv "URL" "https://${ip}/ (accept the self-signed certificate)"
+        print_kv "Login" "${ADMIN_EMAIL} / ${ADMIN_PASSWORD} (shared classroom portal)"
+        print_kv "Server IP" "$ip"
+        print_kv "Client approval" "automatic (with registration key)"
+        print_kv "Demo clients" "0 (participants register their own nodes)"
+        print_kv "Register script" "$LANDSCAPE_REGISTER_SCRIPT"
+        print_kv "Server CA" "$LANDSCAPE_CA_FILE"
+        print_kv "Participant guide" "$LANDSCAPE_PARTICIPANT_GUIDE"
+        print_kv "Access" "Use the IP URL above; no browser hosts entry is needed. Remote browsers need the lab VPN/tunnel."
+        return 0
+    fi
+    landscape_read_pro_token
     landscape_ensure_instance "$LANDSCAPE_VM" server "$LANDSCAPE_VM_IMAGE" || return 1
     # One client per Ubuntu release gives the demo a mixed inventory. Clients boot while the server installs.
     IFS=, read -r -a releases <<< "$LANDSCAPE_CLIENT_RELEASES"
@@ -238,20 +496,28 @@ landscape_install() {
 }
 
 landscape_destroy() {
-    local instances instance
+    local instances instance profile=""
+    profile="$(landscape_saved_profile)"
     instances="$(landscape_instances)" || {
-        log_warn "Could not list Landscape demo instances; nothing was removed."
+        log_warn "Could not list Landscape ${profile:-demo} instances; nothing was removed."
         return 1
     }
     for instance in $instances; do
-        # Detach first so deleted demo machines do not keep using Pro token seats.
-        case "$(landscape_pro "$instance" detach 2>/dev/null)" in
-            detached) log_info "Ubuntu Pro detached from ${instance}." ;;
-            "not attached") ;;
-            *) log_warn "Could not check Ubuntu Pro on ${instance}; if it was attached, remove it at https://ubuntu.com/pro/dashboard." ;;
-        esac
+        if [[ "$profile" != "training" ]]; then
+            # Detach first so deleted demo machines do not keep using Pro token seats.
+            case "$(landscape_pro "$instance" detach 2>/dev/null)" in
+                detached) log_info "Ubuntu Pro detached from ${instance}." ;;
+                "not attached") ;;
+                *) log_warn "Could not check Ubuntu Pro on ${instance}; if it was attached, remove it at https://ubuntu.com/pro/dashboard." ;;
+            esac
+        fi
         landscape_lxc delete --force "local:${instance}" || return 1
     done
-    rm -f -- "$LANDSCAPE_SETTINGS" "${LANDSCAPE_STATE_DIR}/setup.log" || return 1
-    log_success "Landscape demo removed."
+    rm -f -- "$LANDSCAPE_SETTINGS" "$LANDSCAPE_CA_FILE" "$LANDSCAPE_REGISTER_SCRIPT" \
+        "$LANDSCAPE_PARTICIPANT_GUIDE" "${LANDSCAPE_STATE_DIR}/setup.log" || return 1
+    if [[ "$profile" == "training" ]]; then
+        log_success "Landscape training removed."
+    else
+        log_success "Landscape demo removed."
+    fi
 }

@@ -19,6 +19,9 @@ LANDSCAPE_CLIENT_RELEASES=26.04,24.04,22.04
 
 export LANDSCAPE_STATE_DIR="$TMP"
 LANDSCAPE_SETTINGS="$TMP/settings.env"
+LANDSCAPE_CA_FILE="$TMP/landscape-ca.pem"
+LANDSCAPE_REGISTER_SCRIPT="$TMP/register-node.sh"
+LANDSCAPE_PARTICIPANT_GUIDE="$TMP/participant-instructions.txt"
 lxc() { fail "Unexpected real LXD call: $*"; }
 sudo() { fail "Landscape deployment must not need to modify the host"; }
 landscape_prepare_settings
@@ -480,9 +483,189 @@ PY
     cm_installed() { return 0; }
     cm_remove() { echo "cm removed" >> "$TMP/calls"; }
     landscape_instances() { :; }
+    cos_installed() { return 1; }
+    maas_installed() { return 1; }
     output="$(destroy_menu <<< $'1\nyes' 2>&1)" || fail "Cluster Manager destroy must succeed"
     assert_contains "$output" "Cluster Manager (lab-cluster-manager + lab-cmbr0)"
     assert_contains "$(cat "$TMP/calls")" "cm removed"
 )
 
-echo "PASS: Landscape settings, dash-safe secrets, Pro token/ESM/detach, Debarchive, IP root URL, sizing, IP access, mixed clients, overview and instructor service cleanup"
+# Training profile: profile prompt, mutual exclusion, 0 clients, CA & register-node.sh, overview and destroy.
+(
+    TSTATE="$(mktemp -d)"
+    trap 'rm -rf -- "$TSTATE"' EXIT
+    LANDSCAPE_STATE_DIR="$TSTATE"
+    LANDSCAPE_SETTINGS="$TSTATE/settings.env"
+    LANDSCAPE_CA_FILE="$TSTATE/landscape-ca.pem"
+    LANDSCAPE_REGISTER_SCRIPT="$TSTATE/register-node.sh"
+    LANDSCAPE_PARTICIPANT_GUIDE="$TSTATE/participant-instructions.txt"
+
+    # Sizing validation.
+    LANDSCAPE_VM_CPU=2 LANDSCAPE_VM_MEMORY_GIB=8 LANDSCAPE_VM_DISK_GIB=40
+    landscape_validate_sizing
+    for bad in 0 -2 4.5 abc ""; do
+        if ( LANDSCAPE_VM_MEMORY_GIB="$bad"; landscape_validate_sizing >/dev/null 2>&1 ); then
+            fail "LANDSCAPE_VM_MEMORY_GIB='${bad}' must be refused"
+        fi
+    done
+
+    # Profile selection and cancel handling.
+    unset LANDSCAPE_PROFILE
+    landscape_read_profile <<< "" >/dev/null
+    [[ "$LANDSCAPE_PROFILE" == "demo" ]] || fail "Blank input must default to demo"
+    unset LANDSCAPE_PROFILE
+    landscape_read_profile <<< "1" >/dev/null
+    [[ "$LANDSCAPE_PROFILE" == "demo" ]] || fail "Option 1 must select demo"
+    unset LANDSCAPE_PROFILE
+    landscape_read_profile <<< "2" >/dev/null
+    [[ "$LANDSCAPE_PROFILE" == "training" ]] || fail "Option 2 must select training"
+    unset LANDSCAPE_PROFILE
+    rc=0
+    landscape_read_profile <<< "0" >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "Option 0 must signal cancellation, got $rc"
+    unset LANDSCAPE_PROFILE
+    if landscape_read_profile <<< "9" >/dev/null 2>&1; then
+        fail "An invalid piped profile must fail"
+    fi
+    if ( LANDSCAPE_PROFILE=bogus; landscape_read_profile >/dev/null 2>&1 ); then
+        fail "An unsupported LANDSCAPE_PROFILE value must fail"
+    fi
+
+    # Cancelling at the profile prompt exits landscape_install cleanly without creating settings.
+    unset LANDSCAPE_PROFILE
+    landscape_lxc() { return 1; }
+    output="$(landscape_install <<< "0")"
+    assert_contains "$output" "Cancelled."
+    [[ ! -f "$LANDSCAPE_SETTINGS" ]] || fail "Cancelling must not create settings.env"
+
+    # Training settings are private and kept on resume.
+    LANDSCAPE_PROFILE=training
+    landscape_prepare_settings
+    [[ "$(stat -c %a "$LANDSCAPE_SETTINGS")" == "600" ]] || fail "Training settings must be private"
+    grep -qx 'PROFILE=training' "$LANDSCAPE_SETTINGS" || fail "Training profile must be saved"
+    saved_before="$(cat "$LANDSCAPE_SETTINGS")"
+    landscape_prepare_settings
+    [[ "$(cat "$LANDSCAPE_SETTINGS")" == "$saved_before" ]] || fail "Resume must keep training settings"
+
+    # Saved training profile is reused without prompting, and switching to demo is refused.
+    unset LANDSCAPE_PROFILE
+    landscape_read_profile <<< "1"
+    [[ "$LANDSCAPE_PROFILE" == "training" ]] || fail "Saved training profile must win without re-prompting"
+    if output="$(LANDSCAPE_PROFILE=demo landscape_read_profile 2>&1)"; then
+        fail "Switching profiles without destroy must be refused"
+    fi
+    assert_contains "$output" "destroy it from menu 8"
+
+    # Infrastructure uses landscape-training and refuses a demo-owned VM (and vice versa).
+    # shellcheck source=/dev/null
+    source "$LANDSCAPE_SETTINGS"
+    export LXD_NETWORK_NAME="demo-bridge"
+    export LXD_STORAGE_POOL="demo-pool"
+    landscape_wait_agent() { :; }
+    landscape_ip() { echo "10.1.1.50"; }
+    : > "$TMP/calls"
+    landscape_lxc() {
+        echo "$*" >> "$TMP/calls"
+        [[ "$1" != "info" ]]
+    }
+    landscape_ensure_instance "$LANDSCAPE_VM" server "$LANDSCAPE_VM_IMAGE"
+    assert_contains "$(cat "$TMP/calls")" "-c user.lab-automation.component=landscape-training"
+
+    landscape_lxc() {
+        case "$1 $2" in
+            "info local:lab-landscape") return 0 ;;
+            "config get") echo "landscape-demo" ;;
+            *) fail "A demo VM must stop a training install: $*" ;;
+        esac
+    }
+    if output="$(landscape_ensure_instance "$LANDSCAPE_VM" server "$LANDSCAPE_VM_IMAGE" 2>&1)"; then
+        fail "A demo-owned VM must refuse training install"
+    fi
+    assert_contains "$output" "belongs to the Landscape demo profile"
+
+    PROFILE=demo
+    landscape_lxc() {
+        case "$1 $2" in
+            "info local:lab-landscape") return 0 ;;
+            "config get") echo "landscape-training" ;;
+            *) fail "A training VM must stop a demo install: $*" ;;
+        esac
+    }
+    if output="$(landscape_ensure_instance "$LANDSCAPE_VM" server "$LANDSCAPE_VM_IMAGE" 2>&1)"; then
+        fail "A training-owned VM must refuse demo install"
+    fi
+    assert_contains "$output" "belongs to the Landscape training profile"
+
+    # Training install skips Pro token, creates 0 demo clients, exports CA + register-node.sh + guide.
+    unset LANDSCAPE_PROFILE LANDSCAPE_PRO_TOKEN
+    landscape_read_pro_token() { fail "Training profile must not ask for an Ubuntu Pro token"; }
+    landscape_ensure_instance() { echo "ensure $1 $2" >> "$TMP/calls"; }
+    landscape_setup_client() { fail "Training profile must not register demo clients"; }
+    landscape_ip() { echo "10.1.1.50"; }
+    landscape_run_setup() { echo "setup $1" >> "$TMP/calls"; }
+    landscape_check_web() { echo "web $1" >> "$TMP/calls"; }
+    landscape_lxc() {
+        case "$1 $2" in
+            "file pull")
+                printf '%s\n' "-----BEGIN CERTIFICATE-----" "TEST-CA" "-----END CERTIFICATE-----" > "$4"
+                ;;
+            *) fail "Unexpected LXD call during training install: $*" ;;
+        esac
+    }
+    : > "$TMP/calls"
+    output="$(landscape_install)"
+    [[ "$(cat "$TMP/calls")" == $'ensure lab-landscape server\nsetup 10.1.1.50\nweb 10.1.1.50' ]] ||
+        fail "Unexpected training install sequence: $(cat "$TMP/calls")"
+    assert_contains "$output" "Using saved Landscape profile: training"
+    assert_contains "$output" "Landscape 9.9 training server is ready"
+    assert_contains "$output" "Client approval"
+    assert_contains "$output" "0 (participants register their own nodes)"
+    [[ "$(stat -c %a "$LANDSCAPE_CA_FILE")" == "600" ]] || fail "Exported CA must be private"
+    [[ "$(stat -c %a "$LANDSCAPE_REGISTER_SCRIPT")" == "700" ]] || fail "register-node.sh must be mode 700"
+    [[ "$(stat -c %a "$LANDSCAPE_PARTICIPANT_GUIDE")" == "600" ]] || fail "Participant guide must be private"
+    bash -n "$LANDSCAPE_REGISTER_SCRIPT" || fail "Generated register-node.sh must have valid bash syntax"
+    assert_contains "$(cat "$LANDSCAPE_REGISTER_SCRIPT")" '10.1.1.50 landscape.demo.internal'
+    assert_contains "$(cat "$LANDSCAPE_REGISTER_SCRIPT")" 'TEST-CA'
+    assert_contains "$(cat "$LANDSCAPE_REGISTER_SCRIPT")" "--registration-key=\"${REGISTRATION_KEY}\""
+    assert_contains "$(cat "$LANDSCAPE_REGISTER_SCRIPT")" '--tags "$LAB_ID"'
+    assert_contains "$(cat "$LANDSCAPE_PARTICIPANT_GUIDE")" 'https://10.1.1.50/'
+    assert_contains "$(cat "$LANDSCAPE_PARTICIPANT_GUIDE")" 'sudo bash register-node.sh <YOUR_LAB_ID>'
+
+    # Overview and destroy_menu reflect the training profile, and destroy skips Pro detach and removes files.
+    landscape_status() { echo "RUNNING"; }
+    overview_out="$(lab_overview_landscape)"
+    assert_contains "$overview_out" "Landscape training"
+    assert_contains "$overview_out" "Client approval    automatic (with registration key)"
+    assert_contains "$overview_out" "Participant files  ${TSTATE}/"
+
+    tofu() { :; }
+    cm_installed() { return 1; }
+    cos_installed() { return 1; }
+    maas_installed() { return 1; }
+    : > "$TMP/calls"
+    landscape_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1" in
+            list)
+                [[ "$*" == "list local: user.lab-automation.component=landscape-training -c n -f csv" ]] \
+                    || fail "Training destroy must select only landscape-training instances: $*"
+                echo "lab-landscape"
+                ;;
+            exec) fail "Training destroy must not run Pro detach" ;;
+        esac
+        return 0
+    }
+    destroy_out="$(destroy_menu <<< $'1\nyes\n0' 2>&1)" || fail "Training Landscape destroy must succeed"
+    assert_contains "$destroy_out" "Landscape training (lab-landscape)"
+    assert_contains "$destroy_out" "Landscape training removed."
+    assert_contains "$(cat "$TMP/calls")" "delete --force local:lab-landscape"
+    for removed in "$LANDSCAPE_SETTINGS" "$LANDSCAPE_CA_FILE" "$LANDSCAPE_REGISTER_SCRIPT" "$LANDSCAPE_PARTICIPANT_GUIDE"; do
+        [[ ! -f "$removed" ]] || fail "Training destroy must remove ${removed}"
+    done
+)
+
+# Guest script keeps automatic registration with the registration key for both profiles.
+grep -q 'auto_register_new_computers = true' "${REPO_ROOT}/scripts/landscape_guest.sh" ||
+    fail "Landscape must keep automatic registration with the registration key enabled"
+
+echo "PASS: Landscape demo & training profiles, dash-safe secrets, Pro token/ESM/detach, Debarchive, IP root URL, register-node.sh, overview and instructor service cleanup"

@@ -35,8 +35,8 @@ infrastructure-only training environment.
 - [Deploy Canonical Kubernetes (Snap)](#deploy-canonical-kubernetes-snap)
 - [Deploy Canonical Kubernetes (Juju)](#deploy-canonical-kubernetes-juju)
 - [Instructor Cluster Manager Service](#instructor-cluster-manager-service)
-- [Instructor Landscape Demo](#instructor-landscape-demo)
-- [Instructor COS Lite Demo](#instructor-cos-lite-demo)
+- [Landscape (Demo and Training)](#landscape-demo-and-training)
+- [COS Lite (Demo and Training)](#cos-lite-demo-and-training)
 - [Instructor MAAS Demo](#instructor-maas-demo)
 - [Lab Overview](#lab-overview)
 - [Manage Existing Labs](#manage-existing-labs)
@@ -267,8 +267,8 @@ ENVIRONMENT MANAGEMENT
 
 INSTRUCTOR SERVICES
   9) Cluster Manager (central view of MicroClouds; participant accounts)
- 10) Landscape 26.04 (server + Ubuntu 26.04/24.04/22.04 clients)
- 11) COS Lite (Grafana, Prometheus, Loki; monitors this host's LXD)
+ 10) Landscape 26.04 (demo or training)
+ 11) COS Lite (Grafana, Prometheus, Loki; demo or training)
  12) MAAS 3.8 (commission, deploy and release demo machines)
 
   0) Exit
@@ -809,37 +809,52 @@ host reach the Connector through the host.
 **Destroy Cluster Manager service** (or **8) Destroy Environments > Cluster
 Manager**) deletes only the VM, the bridge and the stored credentials.
 
-## Instructor Landscape Demo
+## Landscape (Demo and Training)
 
-Select **10) Landscape** for a small instructor-led demonstration.
-It installs everything in one step; remove it with **8) Destroy Environments >
-Landscape demo**. Other instances such as `landscape-2604` are not touched.
+Select **10) Landscape** to deploy a self-hosted Landscape server in one
+dedicated VM. On first install, option 10 asks which profile to set up:
 
-In the five-day MicroCloud training, show Landscape and COS on **Day 5**, after
-the lab review and before Production Q&A. Use a separate instructor host;
-participants do not install these services or get extra lab tasks or quiz
-questions. The MAAS demo ([Instructor MAAS Demo](#instructor-maas-demo)) belongs
-to the same demo block.
+- **1) Demo** (default): installs the server plus 3 auto-registered Ubuntu demo
+  clients for an instructor-led walkthrough.
+- **2) Training**: installs an **empty server** (0 demo clients, automatic
+  acceptance with the registration key) and writes the server CA, a
+  self-contained `register-node.sh` script, and participant instructions so
+  participants can register their own MicroCloud nodes without waiting for
+  instructor approval.
 
-| Component | Instance | Resources |
+Only one profile can be installed on a host at a time. Rerunning option 10
+reuses the saved profile and resumes an interrupted setup; to switch profiles,
+remove the existing installation first with **8) Destroy Environments**. Other
+instances such as `landscape-2604` are not touched.
+
+| Component | Instance | Default resources |
 | --- | --- | --- |
 | Landscape Quickstart | `lab-landscape` (Ubuntu VM) | 2 vCPU, 8 GiB RAM, 40 GiB disk, 4 GiB guest swap |
-| 3 registered clients, one per release in `LANDSCAPE_CLIENT_RELEASES` (Ubuntu 26.04, 24.04 and 22.04 by default) | `lab-landscape-client-2604`, `-2404`, `-2204` (system containers) | 1 vCPU, 512 MiB RAM, 8 GiB disk each |
+| 3 registered demo clients (demo profile only; releases from `LANDSCAPE_CLIENT_RELEASES`) | `lab-landscape-client-2604`, `-2404`, `-2204` (system containers) | 1 vCPU, 512 MiB RAM, 8 GiB disk each |
 
 - The server VM runs the Ubuntu image from `LANDSCAPE_VM_IMAGE`, which can
   differ from the Landscape release in `LANDSCAPE_RELEASE`. By default the VM
   is Ubuntu 24.04 and Landscape is 26.04, because Quickstart does not support
   26.04 as the server OS; the application comes from
   `ppa:landscape/self-hosted-<release>`.
-- The clients start while the server is being installed and are registered at
-  the end.
 - Task Handler, Outbox and **Debarchive** are added. Debarchive backs the
   **Repositories** pages (mirrors, local repositories, publications). For a
   quick mirror demo, add an Ubuntu archive mirror for `noble`, `main`, `amd64`
   with the filter `hello`: it downloads a single package in seconds. Do not
   mirror a whole archive on the 40 GiB disk. The progress shown after
   **Update** can stay at 0%; refresh the page to see the result.
-- Clients are accepted automatically.
+- Optional environment variables read when option 10 starts:
+
+  | Variable | Default | Purpose |
+  | --- | --- | --- |
+  | `LANDSCAPE_PROFILE` | interactive prompt (`demo` on EOF) | Preselect `demo` or `training` without prompting |
+  | `LANDSCAPE_VM_CPU`, `LANDSCAPE_VM_MEMORY_GIB`, `LANDSCAPE_VM_DISK_GIB` | `2`, `8`, `40` | Size of `lab-landscape`, applied when the VM is created |
+  | `LANDSCAPE_PRO_TOKEN` | interactive prompt (demo only) | Ubuntu Pro token for demo clients; set empty to skip |
+
+### Demo profile
+
+- The 3 demo clients start while the server is being installed and are accepted
+  automatically at the end.
 - Option 10 asks for an **Ubuntu Pro token** (shown as you paste it, so you
   can check it; press Enter to skip). With a token, the 3 clients are attached
   and **ESM Infra** and **ESM Apps** are enabled, so Landscape shows them as
@@ -850,20 +865,39 @@ to the same demo block.
     without Pro.
   - Without a token, clients may appear unlicensed, without inventory or
     management actions. Rerun option 10 with a token to attach them later.
-  - For unattended runs, set the token in advance with
-    `LANDSCAPE_PRO_TOKEN=<token> ./orchestrate.sh`, or use
-    `LANDSCAPE_PRO_TOKEN=` to skip the question.
   - The summary prints the Pro state and the enabled services of each client.
-- Rerunning option 10 resumes a failed installation and reuses existing instances.
 - Destroy detaches Ubuntu Pro from each demo instance before deleting it, so
   the token's machine slots are freed. If a detach fails, a warning asks you to
   remove the machine at https://ubuntu.com/pro/dashboard.
 
+### Training profile
+
+- No Ubuntu Pro token is requested and **0 demo clients** are created;
+  participants attach Ubuntu Pro to their own nodes in Lab 1 Task 5.
+- Automatic client acceptance stays enabled (`auto_register_new_computers =
+  true`), so any node registered with the key in `register-node.sh` is accepted
+  automatically without waiting for the instructor.
+- Setup exports three owner-only files under
+  `~/.local/state/lab-automation/landscape/`:
+  - `landscape-ca.pem`: the server's self-signed CA certificate;
+  - `register-node.sh`: a self-contained script (`sudo bash register-node.sh
+    <lab_id>`) that installs `landscape-client`, adds `<server-IP>
+    landscape.demo.internal` to `/etc/hosts`, installs the CA to
+    `/etc/landscape/server.pem`, and registers the node with `--tags <lab_id>`
+    and `ScriptExecution` enabled;
+  - `participant-instructions.txt`: the web UI URL, shared classroom portal
+    login, registration key, and instructions.
+- Landscape self-hosted has no bulk local portal-user creation API without
+  email invitations, so participants share the classroom portal login on the
+  private lab network and filter by `tag:<lab_id>`. The participant tasks and
+  answers are in the training document and the lab answer key ("Optional Lab:
+  Landscape Fleet Management").
+
 Open the **`https://<server-IP>/` URL** printed at the end of installation or in
-**7) Lab overview**, and accept the private demo's self-signed certificate.
+**7) Lab overview**, and accept the server's self-signed certificate.
 The server's DHCP address is reserved so that this URL survives restarts.
 No browser-side hosts entry or sudo is needed; `landscape.demo.internal` is
-only used internally by the demo clients. Landscape's root URL is also set to
+only used internally by registered clients. Landscape's root URL is also set to
 the IP URL, so portal links such as **Switch to classic dashboard** open
 without a hosts entry. Old browser bookmarks for that hostname may still point
 at an earlier deployment: use the displayed IP URL.
@@ -871,28 +905,49 @@ The script checks that exact URL, including redirects, before reporting success.
 Browsers on other machines still need a route to the lab subnet via VPN/tunnel.
 The host's `/etc/hosts` file is not modified.
 
-State: `~/.local/state/lab-automation/landscape/` (`settings.env`, `setup.log`).
+State: `~/.local/state/lab-automation/landscape/` (`settings.env`, `setup.log`,
+plus `landscape-ca.pem`, `register-node.sh` and `participant-instructions.txt`
+in training mode).
 
-## Instructor COS Lite Demo
+## COS Lite (Demo and Training)
 
-Select **11) COS Lite** for a short instructor-led observability demo. It
-installs everything in one step; remove it with **8) Destroy Environments >
-COS Lite demo**.
+Select **11) COS Lite** to deploy the Canonical Observability Stack (COS Lite)
+in one dedicated VM. On first install, option 11 asks which profile to set up:
 
-| Component | Instance | Resources |
+- **1) Demo** (default): monitors **this host's LXD** automatically for an
+  instructor-led walkthrough.
+- **2) Training**: deploys an **empty stack** without touching host LXD
+  settings, imports a participant **Nodes** dashboard, creates a shared Grafana
+  Viewer account (`training`), and writes ready-to-share OpenTelemetry
+  Collector instructions so participants can send metrics from their own lab
+  nodes.
+
+Only one profile can be installed on a host at a time. Rerunning option 11
+reuses the saved profile and resumes an interrupted setup; to switch profiles,
+remove the existing installation first with **8) Destroy Environments**.
+
+| Component | Instance | Default resources |
 | --- | --- | --- |
 | Canonical Kubernetes, Juju and COS Lite (Grafana, Prometheus, Loki, Alertmanager, Traefik, Catalogue) | `lab-cos` (Ubuntu VM) on its own bridge `lab-cosbr0` | 4 vCPU, 12 GiB RAM, 60 GiB disk |
 
 - COS Lite is deployed with the official Terraform module
   (`canonical/observability-stack`, the Git ref in `COS_LITE_REF`) through
-  OpenTofu inside the VM.
-  The installation takes about 20-30 minutes.
+  OpenTofu inside the VM. The installation takes about 20-30 minutes.
+- Optional environment variables read when option 11 starts:
+
+  | Variable | Default | Purpose |
+  | --- | --- | --- |
+  | `COS_PROFILE` | interactive prompt (`demo` on EOF) | Preselect `demo` or `training` without prompting |
+  | `COS_VM_CPU`, `COS_VM_MEMORY_GIB`, `COS_VM_DISK_GIB` | `4`, `12`, `60` | Size of `lab-cos`, applied when the VM is created |
+
+### Demo profile
+
 - COS monitors **this host's LXD**, so the demo shows real instances (the
   training labs, Landscape, Cluster Manager) without extra agents:
   - Prometheus scrapes the host's `/1.0/metrics` endpoint;
   - LXD sends its lifecycle and log events to Loki;
   - Grafana gets the official LXD dashboard (19131) with both data sources.
-- Option 11 changes these host LXD settings:
+- Demo mode changes these host LXD settings:
   - `core.metrics_address=<COS bridge gateway>:8444` (bound to the COS bridge
     address) and `core.metrics_authentication=false`;
   - `loki.api.url` and `loki.instance`.
@@ -912,18 +967,45 @@ COS Lite demo**.
   Metrics are unauthenticated for this isolated instructor demo. Binding to a
   bridge address is not a firewall: any client with a route to that address may
   reach it. Do not expose this subnet to untrusted networks.
-- Rerunning option 11 resumes a failed installation and reuses the VM.
-
-The summary at the end, and **7) Lab overview**, show the Catalogue, Grafana
-(login `admin` with the generated password) and LXD dashboard URLs, all under
-`http://<subnet>.200/`. Browsers on this host can open them directly; browsers
-on other machines need a route to the COS bridge subnet.
 
 Demo flow: open the LXD dashboard, start or stop an instance on the host, then
 show the change in the instance panels and in the Loki event panels.
 
+### Training profile
+
+- Host LXD settings (`core.metrics_*` and `loki.*`) are **not** modified and no
+  host scrape target is added.
+- Setup verifies the Prometheus remote-write receiver at
+  `http://<subnet>.200/cos-prometheus-0/api/v1/write`, imports the local
+  **Nodes** dashboard (`scripts/cos_node_dashboard.json`, filtered by `lab_id`
+  and `node`), and creates a shared read-only Grafana account (`training`,
+  Viewer role).
+- Setup writes two files under `~/.local/state/lab-automation/cos/`:
+  - `otel-collector.yaml`: OpenTelemetry Collector configuration template with
+    a `<LAB_ID>` placeholder;
+  - `participant-instructions.txt`: the Grafana and Nodes dashboard addresses,
+    the shared `training` login, and the setup block
+    that participants run on each MicroCloud member: it installs the
+    `opentelemetry-collector` snap (channel `COS_OTEL_COLLECTOR_CHANNEL` from
+    `versions.env`), writes `/etc/otelcol/config.d/cos.yaml` and starts the
+    service with `sudo snap start --enable opentelemetry-collector`.
+- The participant tasks and their answers are in the training document and the
+  lab answer key ("Optional Lab: COS Lite Observability").
+- All participants share one Prometheus backend and one Grafana Viewer login:
+  `lab_id` filters dashboards for convenience and is not tenant data isolation.
+- The remote-write endpoint has no authentication: any client with a route to
+  the COS bridge subnet can push metrics. Keep the subnet on the private lab
+  network/VPN.
+
+The summary at the end, and **7) Lab overview**, show the Catalogue, Grafana
+(`admin` login, plus the `training` Viewer login and remote-write URL in
+training mode) and dashboard URLs under `http://<subnet>.200/`. Browsers on
+this host can open them directly; browsers on other machines need a route to
+the COS bridge subnet.
+
 State: `~/.local/state/lab-automation/cos/` (`settings.env`, `access.env`,
-`setup.log`, `host-config/`).
+`setup.log`, plus `host-config/` in demo mode or `otel-collector.yaml` and
+`participant-instructions.txt` in training mode).
 
 ## Instructor MAAS Demo
 
@@ -1287,11 +1369,12 @@ sharing logs.
 | `playbooks/k8s_juju.yml` | Full Juju-managed Kubernetes deployment |
 | `scripts/cluster_manager.sh` | Instructor Cluster Manager menu (host side) |
 | `scripts/cluster_manager_guest.sh` | Cluster Manager installation inside the service VM |
-| `scripts/landscape.sh` | Instructor Landscape demo lifecycle |
-| `scripts/landscape_guest.sh` | Minimal Landscape server installation |
+| `scripts/landscape.sh` | Landscape lifecycle (demo and training profiles) |
+| `scripts/landscape_guest.sh` | Landscape server installation inside `lab-landscape` |
 | `scripts/landscape_client.sh` | Single demo client registration |
-| `scripts/cos.sh` | Instructor COS Lite demo lifecycle and host LXD monitoring settings |
-| `scripts/cos_guest.sh` | Canonical Kubernetes, Juju and COS Lite installation inside the demo VM |
+| `scripts/cos.sh` | COS Lite lifecycle (demo and training profiles) and host LXD monitoring settings |
+| `scripts/cos_guest.sh` | Canonical Kubernetes, Juju and COS Lite installation inside `lab-cos` |
+| `scripts/cos_node_dashboard.json` | Grafana Node dashboard imported by the COS Lite training profile |
 | `scripts/maas.sh` | Instructor MAAS demo lifecycle |
 | `scripts/maas_guest.sh` | MAAS, the LXD machine host and machine commissioning inside the demo VM |
 | `scripts/lab_overview.sh` | Instructor lab overview |

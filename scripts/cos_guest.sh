@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs inside the COS Lite demo VM. Safe to rerun: every step checks what
-# already exists and only creates what is missing.
+# Runs inside the COS Lite VM (demo or training profile). Safe to rerun: every
+# step checks what already exists and only creates what is missing.
 set -Eeuo pipefail
 
 export PATH="$PATH:/snap/bin"
@@ -12,7 +12,21 @@ source /root/cos.env
 : "${COS_K8S_CHANNEL:?}" "${COS_JUJU_CHANNEL:?}" "${COS_OPENTOFU_CHANNEL:?}" \
     "${COS_LITE_REF:?}" "${COS_SCRAPE_TARGET_CHANNEL:?}"
 
+PROFILE="${PROFILE:-demo}"
+case "$PROFILE" in
+    demo | training) ;;
+    *)
+        echo "ERROR: unsupported COS profile '${PROFILE}'." >&2
+        false
+        ;;
+esac
+if [[ "$PROFILE" == "training" && -z "${TRAINING_PASSWORD:-}" ]]; then
+    echo "ERROR: TRAINING_PASSWORD is missing from /root/cos.env." >&2
+    false
+fi
+
 COS_IP="${SUBNET_PREFIX}.200"
+PROM_REMOTE_WRITE_URL="http://${COS_IP}/cos-prometheus-0/api/v1/write"
 LB_ANNOTATIONS="metallb.io/loadBalancerIPs=${COS_IP},lbipam.cilium.io/ips=${COS_IP}"
 # The host's LXD metrics endpoint, bound by the host to the bridge gateway.
 LXD_METRICS_TARGET="${SUBNET_PREFIX}.1:8444"
@@ -20,6 +34,7 @@ CONTROLLER="lab-cos"
 MODEL="${CONTROLLER}:cos"
 TF_DIR="/root/cos-lite"
 LXD_DASHBOARD_URL="https://grafana.com/api/dashboards/19131/revisions/5/download"
+NODE_DASHBOARD_FILE="/root/cos-node-dashboard.json"
 STEP=0
 
 step() { STEP=$((STEP + 1)); echo; echo "==> [${STEP}/8] $*"; }
@@ -57,6 +72,79 @@ install_snap() {
     else
         retry snap install "$name" --channel="$channel" "$@"
     fi
+}
+
+# The action fails with "Grafana is not reachable yet" for a short time after Grafana becomes active.
+grafana_password() {
+    juju run -m "$MODEL" grafana/leader get-admin-password --format json 2>/dev/null \
+        | python3 -c 'import json, sys; print(next(iter(json.load(sys.stdin).values()))["results"]["admin-password"])'
+}
+
+# Training profile: participants push metrics through remote write, so there is no
+# host LXD job. Imports the Nodes dashboard and a shared read-only Grafana account.
+finish_training() {
+    local grafana_url="http://${COS_IP}/cos-grafana" grafana_admin dashboard_path
+
+    step "Checking the Prometheus remote-write receiver (training profile)"
+    remote_write_enabled() {
+        curl -fsS --max-time 10 "http://${COS_IP}/cos-prometheus-0/-/ready" >/dev/null &&
+            curl -fsS --max-time 10 "http://${COS_IP}/cos-prometheus-0/api/v1/status/flags" |
+            python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["data"].get("web.enable-remote-write-receiver") != "true")'
+    }
+    wait_until "the Prometheus remote-write receiver" 600 remote_write_enabled
+    echo "    remote write: ${PROM_REMOTE_WRITE_URL}"
+
+    step "Importing the Nodes dashboard and the shared Viewer account (training profile)"
+    wait_until "Grafana at ${grafana_url}" 300 curl -fsS --max-time 10 "${grafana_url}/api/health"
+    wait_until "the Grafana admin password" 600 grafana_password
+    grafana_admin="$(grafana_password)"
+    [[ -f "$NODE_DASHBOARD_FILE" ]] || { echo "ERROR: ${NODE_DASHBOARD_FILE} is missing." >&2; return 1; }
+    dashboard_path="$(GRAFANA_URL="$grafana_url" GRAFANA_PASSWORD="$grafana_admin" \
+        TRAINING_PASSWORD="$TRAINING_PASSWORD" python3 - "$NODE_DASHBOARD_FILE" <<'PY'
+import base64, json, os, sys, urllib.error, urllib.request
+
+base = os.environ["GRAFANA_URL"]
+
+def call(path, body=None, method=None, user="admin", password=os.environ["GRAFANA_PASSWORD"]):
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, method=method, headers={
+        "Authorization": "Basic " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+prometheus = next(s["uid"] for s in call("/api/datasources") if s["type"] == "prometheus")
+with open(sys.argv[1]) as handle:
+    dashboard = json.load(handle)
+inputs = [{"name": "DS_PROMETHEUS", "type": "datasource", "pluginId": "prometheus", "value": prometheus}]
+result = call("/api/dashboards/import", {"dashboard": dashboard, "overwrite": True, "inputs": inputs})
+
+viewer = os.environ["TRAINING_PASSWORD"]
+try:
+    call("/api/users/lookup?loginOrEmail=training")
+except urllib.error.HTTPError as error:
+    if error.code != 404:
+        raise
+    call("/api/admin/users", {"name": "Training Viewer", "email": "training@cos.internal",
+                              "login": "training", "password": viewer, "OrgId": 1})
+member = next((u for u in call("/api/org/users") if u["login"] == "training"), None)
+if member is None:
+    call("/api/org/users", {"loginOrEmail": "training", "role": "Viewer"})
+elif member["role"] != "Viewer":
+    call(f"/api/org/users/{member['userId']}", {"role": "Viewer"}, method="PATCH")
+# Fails if the shared login does not work.
+call("/api/dashboards/uid/" + dashboard["uid"], user="training", password=viewer)
+print(result["importedUrl"])
+PY
+)"
+    (
+        umask 077
+        printf 'PROFILE=training\nCOS_IP=%q\nGRAFANA_PASSWORD=%q\nTRAINING_USER=training\nTRAINING_PASSWORD=%q\nPROM_REMOTE_WRITE_URL=%q\nDASHBOARD_PATH=%q\n' \
+            "$COS_IP" "$grafana_admin" "$TRAINING_PASSWORD" "$PROM_REMOTE_WRITE_URL" "$dashboard_path" \
+            > /root/cos-access.env
+    )
+    echo
+    echo "COS Lite (training) is ready: http://${COS_IP}/cos-catalogue"
 }
 
 step "Installing snaps"
@@ -133,14 +221,18 @@ cd "$TF_DIR"
 retry tofu init -input=false
 retry tofu apply -input=false -auto-approve
 
-step "Adding the host's LXD as a Prometheus scrape target"
-if ! juju show-application -m "$MODEL" lxd-host >/dev/null 2>&1; then
-    retry juju deploy -m "$MODEL" prometheus-scrape-target-k8s lxd-host --channel "$COS_SCRAPE_TARGET_CHANNEL"
-fi
-juju config -m "$MODEL" lxd-host job_name=lxd targets="$LXD_METRICS_TARGET" scheme=https \
-    metrics_path=/1.0/metrics tls_config_insecure_skip_verify=true
-if ! output="$(juju integrate -m "$MODEL" lxd-host prometheus:metrics-endpoint 2>&1)"; then
-    grep -qi 'already exists' <<< "$output" || { echo "$output" >&2; false; }
+STEP5_TITLE="Adding the host's LXD as a Prometheus scrape target"
+[[ "$PROFILE" == "training" ]] && STEP5_TITLE="Skipping the host's LXD scrape target (training profile)"
+step "$STEP5_TITLE"
+if [[ "$PROFILE" != "training" ]]; then
+    if ! juju show-application -m "$MODEL" lxd-host >/dev/null 2>&1; then
+        retry juju deploy -m "$MODEL" prometheus-scrape-target-k8s lxd-host --channel "$COS_SCRAPE_TARGET_CHANNEL"
+    fi
+    juju config -m "$MODEL" lxd-host job_name=lxd targets="$LXD_METRICS_TARGET" scheme=https \
+        metrics_path=/1.0/metrics tls_config_insecure_skip_verify=true
+    if ! output="$(juju integrate -m "$MODEL" lxd-host prometheus:metrics-endpoint 2>&1)"; then
+        grep -qi 'already exists' <<< "$output" || { echo "$output" >&2; false; }
+    fi
 fi
 
 step "Waiting for the applications to become active (can take 15-30 minutes)"
@@ -169,6 +261,11 @@ while true; do
 done
 echo "    all applications are active"
 
+if [[ "$PROFILE" == "training" ]]; then
+    finish_training
+    exit 0
+fi
+
 step "Checking that Prometheus scrapes the host's LXD"
 lxd_job() {
     curl -fsS --max-time 10 -G "http://${COS_IP}/cos-prometheus-0/api/v1/label/job/values" \
@@ -181,11 +278,6 @@ echo "    Prometheus job: ${LXD_JOB}"
 
 step "Importing the LXD dashboard into Grafana"
 GRAFANA_URL="http://${COS_IP}/cos-grafana"
-# The action fails with "Grafana is not reachable yet" for a short time after Grafana becomes active.
-grafana_password() {
-    juju run -m "$MODEL" grafana/leader get-admin-password --format json 2>/dev/null \
-        | python3 -c 'import json, sys; print(next(iter(json.load(sys.stdin).values()))["results"]["admin-password"])'
-}
 wait_until "Grafana at ${GRAFANA_URL}" 300 curl -fsS --max-time 10 "${GRAFANA_URL}/api/health"
 wait_until "the Grafana admin password" 600 grafana_password
 GRAFANA_PASSWORD="$(grafana_password)"

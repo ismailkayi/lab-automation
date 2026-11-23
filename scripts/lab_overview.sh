@@ -85,9 +85,16 @@ lab_overview_cluster_manager() {
 }
 
 lab_overview_landscape() {
-    local state ip clients
+    local state ip clients profile=""
     state="$(landscape_status "$LANDSCAPE_VM")" || return 1
-    lab_overview_heading "Landscape demo"
+    profile="$(landscape_saved_profile 2>/dev/null || true)"
+    if [[ "$profile" == "training" ]]; then
+        lab_overview_heading "Landscape training"
+    elif [[ -n "$profile" || -n "$state" ]]; then
+        lab_overview_heading "Landscape demo"
+    else
+        lab_overview_heading "Landscape"
+    fi
     if [[ -z "$state" ]]; then
         lab_overview_field "Setup" "not installed (menu 10)"
         return 0
@@ -107,14 +114,33 @@ lab_overview_landscape() {
             lab_overview_field "Password" "$ADMIN_PASSWORD"
         )
     fi
-    clients="$(landscape_instances | grep -c "^${LANDSCAPE_CLIENT_PREFIX}-")" || :
-    lab_overview_field "Demo clients" "${clients:-0} container(s)"
+    if [[ "$profile" == "training" ]]; then
+        lab_overview_field "Client approval" "automatic (with registration key)"
+        lab_overview_field "Participant files" "${LANDSCAPE_STATE_DIR/#"$HOME"/\~}/"
+    else
+        clients="$(landscape_instances | grep -c "^${LANDSCAPE_CLIENT_PREFIX}-")" || :
+        lab_overview_field "Demo clients" "${clients:-0} container(s)"
+    fi
 }
 
 lab_overview_cos() {
-    local state
+    local state profile=""
     state="$(cos_lxc list "local:${COS_VM}" -c s -f csv 2>/dev/null | head -n 1)"
-    lab_overview_heading "COS Lite demo"
+    if [[ -f "$COS_ACCESS" ]]; then
+        profile="$(
+            # shellcheck source=/dev/null
+            source "$COS_ACCESS"
+            echo "${PROFILE:-}"
+        )"
+    fi
+    [[ -n "$profile" ]] || profile="$(cos_saved_profile 2>/dev/null || true)"
+    if [[ "$profile" == "training" ]]; then
+        lab_overview_heading "COS Lite training"
+    elif [[ -n "$profile" || -n "$state" ]]; then
+        lab_overview_heading "COS Lite demo"
+    else
+        lab_overview_heading "COS Lite"
+    fi
     if [[ -f "$COS_ACCESS" ]]; then
         (
             # shellcheck source=/dev/null
@@ -124,7 +150,14 @@ lab_overview_cos() {
             lab_overview_field "Grafana" "http://${COS_IP}/cos-grafana"
             lab_overview_field "Username" "admin"
             lab_overview_field "Password" "$GRAFANA_PASSWORD"
-            lab_overview_field "LXD dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
+            if [[ "${PROFILE:-$profile}" == "training" ]]; then
+                lab_overview_field "Viewer user" "${TRAINING_USER:-training}"
+                lab_overview_field "Viewer password" "${TRAINING_PASSWORD:-}"
+                lab_overview_field "Node dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
+                lab_overview_field "Remote write" "${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
+            else
+                lab_overview_field "LXD dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
+            fi
         )
     elif [[ -n "$state" ]]; then
         lab_overview_field "VM state" "$state"

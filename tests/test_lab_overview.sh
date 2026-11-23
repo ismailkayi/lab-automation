@@ -15,6 +15,7 @@ assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
 LAB_OVERVIEW_DIR="$TMP/overview"
 CM_STATE_DIR="$TMP/cm"
 LANDSCAPE_SETTINGS="$TMP/landscape.env"
+COS_SETTINGS="$TMP/cos-settings.env"
 COS_ACCESS="$TMP/cos.env"
 MAAS_SETTINGS="$TMP/maas-settings.env"
 MAAS_ACCESS="$TMP/maas.env"
@@ -234,6 +235,56 @@ PY
     assert_contains "$output" "installation not finished"
     assert_contains "$output" "rerun menu 12"
     [[ "$output" != *"Password"* ]] || fail "An unfinished MAAS must not show credentials"
+)
+(
+    cos_lxc() { echo RUNNING; }
+    cat > "$TMP/cos-training.env" <<'EOF'
+PROFILE=training
+COS_IP=172.31.255.200
+GRAFANA_PASSWORD=AdminPassword123456789012
+TRAINING_USER=training
+TRAINING_PASSWORD=ViewerPassword12345678901
+PROM_REMOTE_WRITE_URL=http://172.31.255.200/cos-prometheus-0/api/v1/write
+DASHBOARD_PATH=/cos-grafana/d/nodes/nodes
+EOF
+    COS_ACCESS="$TMP/cos-training.env"
+    output="$(lab_overview_cos)"
+    for text in "COS Lite training" "Viewer user        training" \
+        "Viewer password    ViewerPassword12345678901" \
+        "Node dashboard     http://172.31.255.200/cos-grafana/d/nodes/nodes" \
+        "Remote write       http://172.31.255.200/cos-prometheus-0/api/v1/write"; do
+        assert_contains "$output" "$text"
+    done
+    python3 - "$output" <<'PY'
+import sys
+for line in sys.argv[1].splitlines():
+    assert len(line) <= 80, f"COS training overview line exceeds 80 columns: {line!r}"
+PY
+)
+
+(
+    landscape_status() { echo RUNNING; }
+    landscape_ip() { echo 10.152.20.240; }
+    cat > "$TMP/landscape-training.env" <<'EOF'
+PROFILE=training
+FQDN=landscape.demo.internal
+ADMIN_EMAIL=instructor@landscape.internal
+ADMIN_PASSWORD=LandscapeTraining1234567
+REGISTRATION_KEY=RegKey123456789012345678
+EOF
+    LANDSCAPE_SETTINGS="$TMP/landscape-training.env"
+    output="$(lab_overview_landscape)"
+    for text in "Landscape training" "Web UI             https://10.152.20.240/" \
+        "Username           instructor@landscape.internal" \
+        "Client approval    automatic (with registration key)" \
+        "Participant files  ~/.local/state/lab-automation/landscape/"; do
+        assert_contains "$output" "$text"
+    done
+    python3 - "$output" <<'PY'
+import sys
+for line in sys.argv[1].splitlines():
+    assert len(line) <= 80, f"Landscape training overview line exceeds 80 columns: {line!r}"
+PY
 )
 
 echo "PASS: overview sections, readable node tables, service states, DR pairs and unchanged private CSV"

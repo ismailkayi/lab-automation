@@ -15,6 +15,8 @@ assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
 COS_STATE_DIR="$TMP/state"
 COS_SETTINGS="$COS_STATE_DIR/settings.env"
 COS_ACCESS="$COS_STATE_DIR/access.env"
+COS_COLLECTOR_CONFIG="$COS_STATE_DIR/otel-collector.yaml"
+COS_PARTICIPANT_GUIDE="$COS_STATE_DIR/participant-instructions.txt"
 lxc() { fail "Unexpected real LXD call: $*"; }
 curl() { fail "Unexpected real HTTP call: $*"; }
 
@@ -548,6 +550,7 @@ sed -n '/^lab_overview() {/,/^}/p' "${REPO_ROOT}/scripts/lab_overview.sh" | grep
     landscape_instances() { :; }
     LANDSCAPE_SETTINGS="$TMP/missing"
     cos_installed() { return 0; }
+    maas_installed() { return 1; }
     cos_destroy() { echo "cos removed" >> "$TMP/calls"; }
     output="$(destroy_menu <<< $'1\nyes' 2>&1)" || fail "COS destroy must succeed"
     assert_contains "$output" "COS Lite demo (lab-cos + lab-cosbr0)"
@@ -561,15 +564,231 @@ sed -n '/^lab_overview() {/,/^}/p' "${REPO_ROOT}/scripts/lab_overview.sh" | grep
 grep -q '^[[:space:]]*echo " 11) COS Lite' "${REPO_ROOT}/orchestrate.sh" || fail "Menu option 11 must install COS Lite"
 grep -A2 'action" == "11"' "${REPO_ROOT}/orchestrate.sh" | grep -q cos_install || fail "Option 11 must call cos_install"
 
-# Guest script: COS Lite track from versions.env, LXD scrape job and dashboard import.
+# Training profile: profile prompt, mutual exclusion, untouched host LXD, viewer guide, overview and destroy.
+(
+    TSTATE="$TMP/training-state"
+    COS_STATE_DIR="$TSTATE"
+    COS_SETTINGS="$TSTATE/settings.env"
+    COS_ACCESS="$TSTATE/access.env"
+    COS_COLLECTOR_CONFIG="$TSTATE/otel-collector.yaml"
+    COS_PARTICIPANT_GUIDE="$TSTATE/participant-instructions.txt"
+
+    # Sizes are validated before touching LXD or prompting.
+    COS_VM_CPU=4 COS_VM_MEMORY_GIB=12 COS_VM_DISK_GIB=60
+    cos_validate_sizing
+    for bad in 0 -2 4.5 abc ""; do
+        if ( COS_VM_MEMORY_GIB="$bad"; cos_validate_sizing >/dev/null 2>&1 ); then
+            fail "COS_VM_MEMORY_GIB='${bad}' must be refused"
+        fi
+    done
+
+    # Interactive/piped profile selection and cancel handling.
+    unset COS_PROFILE
+    cos_read_profile <<< "" >/dev/null
+    [[ "$COS_PROFILE" == "demo" ]] || fail "Blank input must default to demo"
+    unset COS_PROFILE
+    cos_read_profile <<< "1" >/dev/null
+    [[ "$COS_PROFILE" == "demo" ]] || fail "Option 1 must select demo"
+    unset COS_PROFILE
+    cos_read_profile <<< "2" >/dev/null
+    [[ "$COS_PROFILE" == "training" ]] || fail "Option 2 must select training"
+    unset COS_PROFILE
+    rc=0
+    cos_read_profile <<< "0" >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "Option 0 must signal cancellation, got $rc"
+    unset COS_PROFILE
+    if cos_read_profile <<< "9" >/dev/null 2>&1; then
+        fail "An invalid piped profile must fail"
+    fi
+    if ( COS_PROFILE=bogus; cos_read_profile >/dev/null 2>&1 ); then
+        fail "An unsupported COS_PROFILE value must fail"
+    fi
+
+    # Cancelling at the profile prompt exits cos_install cleanly without creating settings.
+    unset COS_PROFILE
+    cos_lxc() { return 1; }
+    output="$(cos_install <<< "0")"
+    assert_contains "$output" "Cancelled."
+    [[ ! -f "$COS_SETTINGS" ]] || fail "Cancelling must not create settings.env"
+
+    # Leftover demo host-config records block a fresh training install.
+    mkdir -p "$TSTATE/host-config"
+    COS_PROFILE=training
+    if output="$(cos_prepare_settings 2>&1)"; then
+        fail "Leftover demo host-config records must refuse training setup"
+    fi
+    assert_contains "$output" "host-config"
+    rmdir "$TSTATE/host-config"
+
+    # Training settings include an alphanumeric viewer password and stay unchanged on resume.
+    cm_pick_subnet_prefix() { echo "172.31.19"; }
+    COS_PROFILE=training
+    cos_prepare_settings
+    [[ "$(stat -c %a "$COS_SETTINGS")" == "600" ]] || fail "Training settings must be private"
+    grep -qx 'PROFILE=training' "$COS_SETTINGS" || fail "Training profile must be saved"
+    grep -qx 'SUBNET_PREFIX=172.31.19' "$COS_SETTINGS" || fail "Training subnet must be saved"
+    grep -Eq '^TRAINING_PASSWORD=[A-Za-z0-9]{24}$' "$COS_SETTINGS" ||
+        fail "Training viewer password must be 24 alphanumeric characters"
+    saved_before="$(cat "$COS_SETTINGS")"
+    cm_pick_subnet_prefix() { echo "172.31.20"; }
+    cos_prepare_settings
+    [[ "$(cat "$COS_SETTINGS")" == "$saved_before" ]] || fail "Resume must keep training settings"
+
+    # Saved training profile is reused without prompting, and refuses COS_PROFILE=demo.
+    unset COS_PROFILE
+    cos_read_profile <<< "1"
+    [[ "$COS_PROFILE" == "training" ]] || fail "Saved training profile must win without re-prompting"
+    if output="$(COS_PROFILE=demo cos_read_profile 2>&1)"; then
+        fail "Switching profiles without destroy must be refused"
+    fi
+    assert_contains "$output" "destroy it from menu 8"
+
+    # Infrastructure uses cos-training and refuses a demo-owned bridge or VM.
+    # shellcheck source=/dev/null
+    source "$COS_SETTINGS"
+    export LXD_STORAGE_POOL=demo-pool
+    COS_VM_IMAGE=ubuntu:test-image
+    : > "$TMP/calls"
+    cos_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "network show"|"info local:lab-cos") return 1 ;;
+        esac
+        return 0
+    }
+    cos_ensure_infrastructure >/dev/null
+    calls="$(cat "$TMP/calls")"
+    assert_contains "$calls" "user.lab-automation.component=cos-training"
+    assert_contains "$calls" "-c user.lab-automation.component=cos-training"
+
+    cos_lxc() {
+        case "$1 $2" in
+            "network show") return 0 ;;
+            "network get") echo "cos-demo" ;;
+            *) fail "A demo bridge must stop a training install: $*" ;;
+        esac
+    }
+    if output="$(cos_ensure_infrastructure 2>&1)"; then
+        fail "A demo-owned bridge must refuse training install"
+    fi
+    assert_contains "$output" "belongs to the COS demo profile"
+
+    PROFILE=demo
+    cos_lxc() {
+        case "$1 $2" in
+            "network show") return 0 ;;
+            "network get") echo "cos-training" ;;
+            *) fail "A training bridge must stop a demo install: $*" ;;
+        esac
+    }
+    if output="$(cos_ensure_infrastructure 2>&1)"; then
+        fail "A training-owned bridge must refuse demo install"
+    fi
+    assert_contains "$output" "belongs to the COS training profile"
+
+    # Training run_setup pushes the local Node dashboard JSON as well.
+    PROFILE=training
+    SCRIPT_DIR="$REPO_ROOT"
+    COS_OTEL_COLLECTOR_CHANNEL=0.130/stable
+    : > "$TMP/calls"
+    cos_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "file pull")
+                printf 'PROFILE=training\nCOS_IP=172.31.19.200\nGRAFANA_PASSWORD=AdminPw123\nTRAINING_USER=training\nTRAINING_PASSWORD=%q\nPROM_REMOTE_WRITE_URL=http://172.31.19.200/cos-prometheus-0/api/v1/write\nLXD_JOB=\nDASHBOARD_PATH=/cos-grafana/d/nodes/nodes\n' \
+                    "$TRAINING_PASSWORD" > "$4"
+                ;;
+        esac
+        return 0
+    }
+    cos_run_setup >/dev/null
+    calls="$(cat "$TMP/calls")"
+    assert_contains "$calls" "local:lab-cos/root/cos-node-dashboard.json --mode 0644"
+    assert_contains "$calls" "--env COS_OTEL_COLLECTOR_CHANNEL=0.130/stable"
+
+    # Training install never touches host LXD metrics or Loki settings, and writes participant files.
+    unset COS_PROFILE
+    cos_ensure_infrastructure() { echo "infra" >> "$TMP/calls"; }
+    cos_enable_host_metrics() { fail "Training profile must not touch host LXD metrics"; }
+    cos_enable_host_logs() { fail "Training profile must not touch host LXD Loki settings"; }
+    cos_run_setup() { echo "setup" >> "$TMP/calls"; }
+    cos_check_web() { echo "web" >> "$TMP/calls"; }
+    : > "$TMP/calls"
+    output="$(cos_install)"
+    [[ "$(cat "$TMP/calls")" == $'infra\nsetup\nweb' ]] || fail "Unexpected training install sequence: $(cat "$TMP/calls")"
+    assert_contains "$output" "Using saved COS Lite profile: training"
+    assert_contains "$output" "COS Lite training is ready"
+    assert_contains "$output" "training / ${TRAINING_PASSWORD} (Viewer)"
+    assert_contains "$output" "http://172.31.19.200/cos-grafana/d/nodes/nodes"
+    assert_contains "$output" "http://172.31.19.200/cos-prometheus-0/api/v1/write"
+    assert_contains "$output" "untouched"
+    [[ "$(stat -c %a "$COS_COLLECTOR_CONFIG")" == "600" ]] || fail "Collector template must be private"
+    [[ "$(stat -c %a "$COS_PARTICIPANT_GUIDE")" == "600" ]] || fail "Participant guide must be private"
+    assert_contains "$(cat "$COS_COLLECTOR_CONFIG")" 'endpoint: "http://172.31.19.200/cos-prometheus-0/api/v1/write"'
+    assert_contains "$(cat "$COS_COLLECTOR_CONFIG")" 'lab_id: "<LAB_ID>"'
+    assert_contains "$(cat "$COS_COLLECTOR_CONFIG")" 'node: "<NODE_NAME>"'
+    assert_contains "$(cat "$COS_PARTICIPANT_GUIDE")" "sudo snap install opentelemetry-collector --channel=0.130/stable"
+    assert_contains "$(cat "$COS_PARTICIPANT_GUIDE")" "sudo snap start --enable opentelemetry-collector"
+
+    # Overview and destroy_menu reflect the training profile.
+    cos_lxc() { echo "RUNNING"; }
+    overview_out="$(lab_overview_cos)"
+    assert_contains "$overview_out" "COS Lite training"
+    assert_contains "$overview_out" "Viewer user        training"
+    assert_contains "$overview_out" "Viewer password    ${TRAINING_PASSWORD}"
+    assert_contains "$overview_out" "Node dashboard     http://172.31.19.200/cos-grafana/d/nodes/nodes"
+    assert_contains "$overview_out" "Remote write       http://172.31.19.200/cos-prometheus-0/api/v1/write"
+
+    tofu() { :; }
+    cm_installed() { return 1; }
+    landscape_instances() { :; }
+    LANDSCAPE_SETTINGS="$TMP/missing"
+    cos_installed() { [[ -f "$COS_SETTINGS" ]]; }
+    maas_installed() { return 1; }
+    : > "$TMP/calls"
+    cos_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "config get" | "network get") echo "cos-training" ;;
+        esac
+        return 0
+    }
+    destroy_out="$(destroy_menu <<< $'1\nyes\n0' 2>&1)" || fail "Training COS destroy must succeed"
+    assert_contains "$destroy_out" "COS Lite training (lab-cos + lab-cosbr0)"
+    assert_contains "$destroy_out" "host LXD settings are not touched"
+    assert_contains "$destroy_out" "COS Lite training removed; host LXD settings were not touched."
+    calls="$(cat "$TMP/calls")"
+    [[ "$calls" != *"config unset"* ]] || fail "Training destroy must not unset host LXD settings"
+    assert_contains "$calls" $'delete --force local:lab-cos\nnetwork delete local:lab-cosbr0'
+    for removed in "$COS_SETTINGS" "$COS_ACCESS" "$COS_COLLECTOR_CONFIG" "$COS_PARTICIPANT_GUIDE"; do
+        [[ ! -f "$removed" ]] || fail "Training destroy must remove ${removed}"
+    done
+)
+
+# Guest script and Node dashboard: COS Lite track from versions.env, LXD scrape job, remote-write check and dashboards.
 guest="${REPO_ROOT}/scripts/cos_guest.sh"
+node_dashboard="${REPO_ROOT}/scripts/cos_node_dashboard.json"
 bash -n "$guest" || fail "Guest script has a syntax error"
+python3 -m json.tool "$node_dashboard" >/dev/null || fail "Node dashboard JSON is invalid"
+python3 - "$node_dashboard" <<'PY' || fail "Node dashboard structure check failed"
+import json, sys
+doc = json.load(open(sys.argv[1]))
+assert doc["uid"] == "nodes" and doc["title"] == "Nodes"
+assert [i["pluginId"] for i in doc["__inputs"]] == ["prometheus"]
+names = [v["name"] for v in doc["templating"]["list"]]
+assert names == ["lab_id", "node"], f"Unexpected template variables: {names}"
+assert len(doc["panels"]) >= 6
+PY
 grep -qF '"${COS_LITE_REF:?}"' "$guest" || fail "The guest must require the COS Lite Terraform track from the host"
 grep -qF '?ref=${COS_LITE_REF}"' "$guest" || fail "COS Lite must use the Terraform track from versions.env"
 ! grep -q 'tofu init.*-upgrade' "$guest" || fail "A rerun must keep the locked OpenTofu providers and module"
-grep -q 'metrics_path=/1.0/metrics' "$guest" || fail "Prometheus must scrape the LXD metrics path"
-grep -q 'dashboards/import' "$guest" || fail "The LXD dashboard must be imported"
+grep -q 'metrics_path=/1.0/metrics' "$guest" || fail "Prometheus must scrape the LXD metrics path in demo mode"
+grep -q 'web.enable-remote-write-receiver' "$guest" || fail "Training mode must verify Prometheus remote-write"
+grep -q 'Training Viewer' "$guest" || fail "Training mode must provision the shared Grafana Viewer account"
+grep -qF '"name": "DS_LOKI"' "$guest" || fail "The demo LXD dashboard import must keep its Loki input"
+grep -qF 'finish_training' "$guest" || fail "Training-only steps must stay in finish_training"
+grep -q 'dashboards/import' "$guest" || fail "The dashboard must be imported"
 steps="$(grep -c '^step "' "$guest")"
 grep -q "\[\${STEP}/${steps}\]" "$guest" || fail "Step counter must match the ${steps} steps"
 
-echo "PASS: COS settings, host LXD metrics/Loki ownership, setup logging, web check, install order, destroy safety, overview and menu wiring"
+echo "PASS: COS demo & training profiles, host LXD ownership, collector template, setup logging, web check, destroy safety, overview and menu wiring"

@@ -3228,7 +3228,7 @@ run_batch_deployments() {
 
 destroy_menu() {
     local envs=() i="" env_idx="" selected_env="" destroy_confirm=""
-    local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found=""
+    local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found="" landscape_profile="" cos_profile=""
     local env_prefix="" env_scenario="" env_deployment_mode="" current_microcloud_node_count=3
 
     # The list is shown again after every destroy; 0 returns to the main menu.
@@ -3249,11 +3249,19 @@ destroy_menu() {
         fi
         landscape_instances_found="$(landscape_instances 2>/dev/null)" || landscape_instances_found=""
         if [[ -n "$landscape_instances_found" || -f "$LANDSCAPE_SETTINGS" ]]; then
-            envs+=("Landscape demo (${LANDSCAPE_VM} + clients)")
+            landscape_profile="$(landscape_saved_profile)"
+            if [[ "$landscape_profile" == "training" ]]; then
+                envs+=("Landscape training (${LANDSCAPE_VM})")
+            else
+                landscape_profile="demo"
+                envs+=("Landscape demo (${LANDSCAPE_VM} + clients)")
+            fi
             landscape_index=${#envs[@]}
         fi
         if cos_installed; then
-            envs+=("COS Lite demo (${COS_VM} + ${COS_NETWORK})")
+            cos_profile="$(cos_saved_profile)"
+            [[ "$cos_profile" == "training" ]] || cos_profile="demo"
+            envs+=("COS Lite ${cos_profile} (${COS_VM} + ${COS_NETWORK})")
             cos_index=${#envs[@]}
         fi
         if maas_installed; then
@@ -3296,14 +3304,24 @@ destroy_menu() {
             continue
         fi
         if (( env_idx == landscape_index )); then
-            read -r -p "Type 'yes' to destroy the Landscape demo: " destroy_confirm || destroy_confirm=""
+            if [[ "$landscape_profile" == "training" ]]; then
+                log_warn "This deletes ${LANDSCAPE_VM} and the saved Landscape training files."
+                read -r -p "Type 'yes' to destroy the Landscape training environment: " destroy_confirm || destroy_confirm=""
+            else
+                read -r -p "Type 'yes' to destroy the Landscape demo: " destroy_confirm || destroy_confirm=""
+            fi
             [[ "$destroy_confirm" == "yes" ]] || { echo "Cancelled."; continue; }
             landscape_destroy || return 1
             continue
         fi
         if (( env_idx == cos_index )); then
-            log_warn "This deletes ${COS_VM} and ${COS_NETWORK}, and resets only unchanged host LXD settings recorded by this demo."
-            read -r -p "Type 'yes' to destroy the COS Lite demo: " destroy_confirm || destroy_confirm=""
+            if [[ "$cos_profile" == "training" ]]; then
+                log_warn "This deletes ${COS_VM}, ${COS_NETWORK} and the saved COS training files; host LXD settings are not touched."
+                read -r -p "Type 'yes' to destroy the COS Lite training environment: " destroy_confirm || destroy_confirm=""
+            else
+                log_warn "This deletes ${COS_VM} and ${COS_NETWORK}, and resets only unchanged host LXD settings recorded by this demo."
+                read -r -p "Type 'yes' to destroy the COS Lite demo: " destroy_confirm || destroy_confirm=""
+            fi
             [[ "$destroy_confirm" == "yes" ]] || { echo "Cancelled."; continue; }
             cos_destroy || return 1
             continue
@@ -3428,8 +3446,8 @@ print_main_menu() {
     echo "  8) Destroy Environments"
     print_section "INSTRUCTOR SERVICES"
     echo "  9) Cluster Manager (central view of MicroClouds; participant accounts)"
-    echo " 10) Landscape ${LANDSCAPE_RELEASE} (server + Ubuntu ${LANDSCAPE_CLIENT_RELEASES//,//} clients)"
-    echo " 11) COS Lite (Grafana, Prometheus, Loki; monitors this host's LXD)"
+    echo " 10) Landscape ${LANDSCAPE_RELEASE} (demo or training)"
+    echo " 11) COS Lite (Grafana, Prometheus, Loki; demo or training)"
     echo " 12) MAAS ${MAAS_CHANNEL%%/*} (commission, deploy and release demo machines)"
     echo ""
     echo "  0) Exit"
