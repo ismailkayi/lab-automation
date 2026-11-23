@@ -15,6 +15,8 @@ assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
 MAAS_STATE_DIR="$TMP/state"
 MAAS_SETTINGS="$MAAS_STATE_DIR/settings.env"
 MAAS_ACCESS="$MAAS_STATE_DIR/access.env"
+MAAS_PARTICIPANT_CSV="$MAAS_STATE_DIR/participant-access.csv"
+MAAS_PARTICIPANT_GUIDE="$MAAS_STATE_DIR/participant-instructions.txt"
 lxc() { fail "Unexpected real LXD call: $*"; }
 curl() { fail "Unexpected real HTTP call: $*"; }
 
@@ -415,6 +417,188 @@ sed -n '/^lab_overview() {/,/^}/p' "${REPO_ROOT}/scripts/lab_overview.sh" | grep
 grep -q '^[[:space:]]*echo " 12) MAAS' "${REPO_ROOT}/orchestrate.sh" || fail "Menu option 12 must install MAAS"
 grep -A2 'action" == "12"' "${REPO_ROOT}/orchestrate.sh" | grep -q maas_install || fail "Option 12 must call maas_install"
 
+# Training profile: profile prompt, machine count, auto sizing, mutual exclusion, participant files, overview and destroy.
+(
+    TSTATE="$(mktemp -d)"
+    trap 'rm -rf -- "$TSTATE"' EXIT
+    MAAS_STATE_DIR="$TSTATE"
+    MAAS_SETTINGS="$TSTATE/settings.env"
+    MAAS_ACCESS="$TSTATE/access.env"
+    MAAS_PARTICIPANT_CSV="$TSTATE/participant-access.csv"
+    MAAS_PARTICIPANT_GUIDE="$TSTATE/participant-instructions.txt"
+    MAAS_CPU_OVERRIDDEN=""
+    MAAS_MEMORY_OVERRIDDEN=""
+    MAAS_DISK_OVERRIDDEN=""
+    MAAS_COUNT_OVERRIDDEN=""
+
+    # Profile selection and cancel handling.
+    unset MAAS_PROFILE
+    maas_read_profile <<< "" >/dev/null
+    [[ "$MAAS_PROFILE" == "demo" ]] || fail "Blank input must default to demo"
+    unset MAAS_PROFILE
+    maas_read_profile <<< "1" >/dev/null
+    [[ "$MAAS_PROFILE" == "demo" ]] || fail "Option 1 must select demo"
+    unset MAAS_PROFILE
+    maas_read_profile <<< "2" >/dev/null
+    [[ "$MAAS_PROFILE" == "training" ]] || fail "Option 2 must select training"
+    unset MAAS_PROFILE
+    rc=0
+    maas_read_profile <<< "0" >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "Option 0 must signal cancellation, got $rc"
+    unset MAAS_PROFILE
+    if maas_read_profile <<< "9" >/dev/null 2>&1; then
+        fail "An invalid piped profile must fail"
+    fi
+    if ( MAAS_PROFILE=bogus; maas_read_profile >/dev/null 2>&1 ); then
+        fail "An unsupported MAAS_PROFILE value must fail"
+    fi
+
+    # Cancelling at the profile prompt exits maas_install cleanly without creating settings.
+    unset MAAS_PROFILE
+    maas_lxc() { return 1; }
+    output="$(maas_install <<< "0")"
+    assert_contains "$output" "Cancelled."
+    [[ ! -f "$MAAS_SETTINGS" ]] || fail "Cancelling must not create settings.env"
+
+    # Machine count prompt and automatic sizing.
+    maas_read_training_count <<< "3"
+    [[ "$MAAS_TARGET_COUNT" == "3" ]] || fail "Expected 3 training machines, got $MAAS_TARGET_COUNT"
+    if maas_read_training_count <<< "0" >/dev/null 2>&1; then
+        fail "0 training machines must be refused"
+    fi
+    if maas_read_training_count <<< "25" >/dev/null 2>&1; then
+        fail "More than 20 training machines must be refused"
+    fi
+    maas_apply_training_sizing 3
+    [[ "$MAAS_VM_CPU $MAAS_VM_MEMORY_GIB $MAAS_VM_DISK_GIB" == "6 14 120" ]] ||
+        fail "Unexpected sizing for 3 machines: $MAAS_VM_CPU $MAAS_VM_MEMORY_GIB $MAAS_VM_DISK_GIB"
+    maas_apply_training_sizing 5
+    [[ "$MAAS_VM_CPU $MAAS_VM_MEMORY_GIB $MAAS_VM_DISK_GIB" == "8 18 160" ]] ||
+        fail "Unexpected sizing for 5 machines: $MAAS_VM_CPU $MAAS_VM_MEMORY_GIB $MAAS_VM_DISK_GIB"
+    # Explicit env override wins over automatic sizing.
+    MAAS_MEMORY_OVERRIDDEN=1 MAAS_VM_MEMORY_GIB=12
+    maas_apply_training_sizing 5
+    [[ "$MAAS_VM_MEMORY_GIB" == "12" ]] || fail "Explicit memory override must be preserved"
+    MAAS_MEMORY_OVERRIDDEN=""
+    MAAS_TARGET_COUNT=3
+    maas_apply_training_sizing 3
+
+    # Training settings are private and kept on resume.
+    cm_pick_subnet_prefix() { if (( $# == 0 )); then echo "172.31.12"; else echo "172.31.13"; fi; }
+    MAAS_PROFILE=training
+    maas_prepare_settings
+    [[ "$(stat -c %a "$MAAS_SETTINGS")" == "600" ]] || fail "Training settings must be private"
+    grep -qx 'PROFILE=training' "$MAAS_SETTINGS" || fail "Training profile must be saved"
+    grep -qx 'TARGET_COUNT=3' "$MAAS_SETTINGS" || fail "Training machine count must be saved"
+    saved_before="$(cat "$MAAS_SETTINGS")"
+    maas_prepare_settings
+    [[ "$(cat "$MAAS_SETTINGS")" == "$saved_before" ]] || fail "Resume must keep training settings"
+
+    # Saved training profile is reused without prompting, and switching to demo is refused.
+    unset MAAS_PROFILE
+    maas_read_profile <<< "1"
+    [[ "$MAAS_PROFILE" == "training" ]] || fail "Saved training profile must win without re-prompting"
+    if output="$(MAAS_PROFILE=demo maas_read_profile 2>&1)"; then
+        fail "Switching profiles without destroy must be refused"
+    fi
+    assert_contains "$output" "destroy it from menu 8"
+
+    # Infrastructure uses maas-training and refuses demo-owned bridge or VM (and vice versa).
+    # shellcheck source=/dev/null
+    source "$MAAS_SETTINGS"
+    export LXD_STORAGE_POOL=demo-pool
+    MAAS_VM_IMAGE=ubuntu:test-image
+    maas_check_kvm() { :; }
+    maas_check_memory() { :; }
+    maas_ip() { echo 172.31.12.50; }
+    : > "$TMP/calls"
+    maas_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "network show"|"info local:lab-maas") return 1 ;;
+            "config device") echo "" ;;
+        esac
+        return 0
+    }
+    maas_ensure_infrastructure >/dev/null
+    calls="$(cat "$TMP/calls")"
+    assert_contains "$calls" "user.lab-automation.component=maas-training"
+    assert_contains "$calls" "-c limits.memory=14GiB -d root,size=120GiB -c user.lab-automation.component=maas-training"
+
+    maas_lxc() {
+        case "$1 $2" in
+            "network show") return 0 ;;
+            "network get") echo "maas-demo" ;;
+            *) fail "A demo bridge must stop a training install: $*" ;;
+        esac
+    }
+    if output="$(maas_ensure_infrastructure 2>&1)"; then
+        fail "A demo-owned bridge must refuse training install"
+    fi
+    assert_contains "$output" "belongs to the MAAS demo profile"
+
+    PROFILE=demo
+    maas_lxc() {
+        case "$1 $2" in
+            "network show") return 0 ;;
+            "network get") echo "maas-training" ;;
+            *) fail "A training bridge must stop a demo install: $*" ;;
+        esac
+    }
+    if output="$(maas_ensure_infrastructure 2>&1)"; then
+        fail "A training-owned bridge must refuse demo install"
+    fi
+    assert_contains "$output" "belongs to the MAAS training profile"
+
+    # Training install writes participant CSV & guide, overview shows training, destroy removes all files.
+    unset MAAS_PROFILE
+    maas_ensure_infrastructure() { echo "infra" >> "$TMP/calls"; MAAS_IP=172.31.12.50; }
+    maas_run_setup() {
+        echo "setup $MAAS_TARGET_COUNT" >> "$TMP/calls"
+        printf 'PROFILE=training\nMAAS_IP=172.31.12.50\nMAAS_VERSION=3.8.0\nTARGET_COUNT=3\nMACHINES=%q\n' \
+            "maas-lab-01: Ready; maas-lab-02: Ready; maas-lab-03: Ready" > "$MAAS_ACCESS"
+    }
+    maas_check_web() { echo "web" >> "$TMP/calls"; }
+    : > "$TMP/calls"
+    output="$(maas_install)"
+    [[ "$(cat "$TMP/calls")" == $'infra\nsetup 3\nweb' ]] || fail "Unexpected training install sequence: $(cat "$TMP/calls")"
+    assert_contains "$output" "Using saved MAAS profile: training"
+    assert_contains "$output" "MAAS training is ready"
+    assert_contains "$output" "maas-lab-01: Ready; maas-lab-02: Ready; maas-lab-03: Ready"
+    [[ "$(stat -c %a "$MAAS_PARTICIPANT_CSV")" == "600" ]] || fail "Participant CSV must be private"
+    [[ "$(stat -c %a "$MAAS_PARTICIPANT_GUIDE")" == "600" ]] || fail "Participant guide must be private"
+    assert_contains "$(cat "$MAAS_PARTICIPANT_CSV")" "lab01,admingroup1,http://172.31.12.50:5240/MAAS,lab-01,maas-lab-01"
+    assert_contains "$(cat "$MAAS_PARTICIPANT_CSV")" "lab03,admingroup3,http://172.31.12.50:5240/MAAS,lab-03,maas-lab-03"
+    assert_contains "$(cat "$MAAS_PARTICIPANT_GUIDE")" "#cloud-config"
+
+    maas_lxc() { echo "RUNNING"; }
+    overview_out="$(lab_overview_maas)"
+    assert_contains "$overview_out" "MAAS training"
+    assert_contains "$overview_out" "Machines           3 (isolated pools)"
+    assert_contains "$overview_out" "Participant files  ${TSTATE}/"
+
+    tofu() { :; }
+    cm_installed() { return 1; }
+    landscape_instances() { :; }
+    LANDSCAPE_SETTINGS="$TMP/missing"
+    cos_installed() { return 1; }
+    maas_installed() { [[ -f "$MAAS_SETTINGS" ]]; }
+    : > "$TMP/calls"
+    maas_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "config get" | "network get") echo "maas-training" ;;
+        esac
+        return 0
+    }
+    destroy_out="$(destroy_menu <<< $'1\nyes\n0' 2>&1)" || fail "Training MAAS destroy must succeed"
+    assert_contains "$destroy_out" "MAAS training (lab-maas + lab-maasbr0)"
+    assert_contains "$destroy_out" "MAAS training removed"
+    for removed in "$MAAS_SETTINGS" "$MAAS_ACCESS" "$MAAS_PARTICIPANT_CSV" "$MAAS_PARTICIPANT_GUIDE"; do
+        [[ ! -e "$removed" ]] || fail "Training destroy must remove ${removed}"
+    done
+)
+
 # Guest script: the pieces that were wrong on real hardware stay fixed.
 guest="${REPO_ROOT}/scripts/maas_guest.sh"
 bash -n "$guest" || fail "Guest script has a syntax error"
@@ -426,6 +610,10 @@ grep -q 'sshkeys create' "$guest" || fail "An SSH key must be uploaded so machin
 grep -qF 'New | Commissioning | Testing | "Failed commissioning")' "$guest" || fail "A rerun must only wait for machines that are still being commissioned"
 grep -q 'ubuntu/\${SERIES}' "$guest" || fail "The boot image check must use MAAS's image names"
 [[ "$(grep -c 'rack-controller refresh' "$guest")" == 0 ]] || fail "MAAS 3.8 has no rack-controller refresh command"
+grep -qF 'finish_training' "$guest" || fail "Training-only steps must stay in finish_training"
+grep -qF 'resource-pools create' "$guest" || fail "Training mode must isolate machines into per-slot resource pools"
+grep -qF 'user-group add-entitlement' "$guest" || fail "Training mode must grant pool-level deploy entitlements"
+grep -qF 'entitlement=can_edit_machines' "$guest" || fail "Training mode must grant pool-level can_edit_machines so Release is enabled in the UI"
 for key in MAAS_CHANNEL MAAS_POSTGRESQL_CHANNEL MAAS_LXD_CHANNEL MAAS_DEPLOY_SERIES; do
     grep -qF "\"\${${key}:?}\"" "$guest" || fail "The guest must require ${key} from the host"
 done
@@ -437,4 +625,4 @@ fi
 steps="$(grep -c '^step "' "$guest")"
 grep -qx "TOTAL_STEPS=${steps}" "$guest" || fail "Step counter must match the ${steps} steps"
 
-echo "PASS: MAAS settings, subnet choice, sizing, infrastructure ownership, setup logging, web check, install order, destroy safety, overview and menu wiring"
+echo "PASS: MAAS demo & training profiles, subnet choice, sizing, pool/group isolation, setup logging, web check, destroy safety, overview and menu wiring"

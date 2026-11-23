@@ -169,9 +169,23 @@ lab_overview_cos() {
 }
 
 lab_overview_maas() {
-    local state
+    local state profile=""
     state="$(maas_lxc list "local:^${MAAS_VM}\$" -c s -f csv 2>/dev/null | head -n 1)"
-    lab_overview_heading "MAAS demo"
+    if [[ -f "$MAAS_ACCESS" ]]; then
+        profile="$(
+            # shellcheck source=/dev/null
+            source "$MAAS_ACCESS"
+            echo "${PROFILE:-}"
+        )"
+    fi
+    [[ -n "$profile" ]] || profile="$(maas_saved_profile 2>/dev/null || true)"
+    if [[ "$profile" == "training" ]]; then
+        lab_overview_heading "MAAS training"
+    elif [[ -n "$profile" || -n "$state" ]]; then
+        lab_overview_heading "MAAS demo"
+    else
+        lab_overview_heading "MAAS"
+    fi
     if [[ -f "$MAAS_ACCESS" && -f "$MAAS_SETTINGS" ]]; then
         (
             # shellcheck source=/dev/null
@@ -183,6 +197,10 @@ lab_overview_maas() {
             lab_overview_field "Username" "admin"
             lab_overview_field "Password" "$ADMIN_PASSWORD"
             lab_overview_field "Version" "MAAS ${MAAS_VERSION}"
+            if [[ "${PROFILE:-$profile}" == "training" ]]; then
+                lab_overview_field "Machines" "${TARGET_COUNT:-$MAAS_TARGET_COUNT} (isolated pools)"
+                lab_overview_field "Participant files" "${MAAS_STATE_DIR/#"$HOME"/\~}/"
+            fi
         )
     elif [[ -n "$state" ]]; then
         lab_overview_field "VM state" "$state"

@@ -287,4 +287,32 @@ for line in sys.argv[1].splitlines():
 PY
 )
 
+(
+    maas_lxc() { echo RUNNING; }
+    cat > "$TMP/maas-training-settings.env" <<'EOF'
+PROFILE=training
+TARGET_COUNT=4
+ADMIN_PASSWORD=MaasTrainingAdmin1234567
+EOF
+    cat > "$TMP/maas-training-access.env" <<'EOF'
+PROFILE=training
+MAAS_IP=172.31.12.50
+MAAS_VERSION=3.8.0
+TARGET_COUNT=4
+EOF
+    MAAS_SETTINGS="$TMP/maas-training-settings.env"
+    MAAS_ACCESS="$TMP/maas-training-access.env"
+    output="$(lab_overview_maas)"
+    for text in "MAAS training" "Web UI             http://172.31.12.50:5240/MAAS" \
+        "Username           admin" "Machines           4 (isolated pools)" \
+        "Participant files  ~/.local/state/lab-automation/maas/"; do
+        assert_contains "$output" "$text"
+    done
+    python3 - "$output" <<'PY'
+import sys
+for line in sys.argv[1].splitlines():
+    assert len(line) <= 80, f"MAAS training overview line exceeds 80 columns: {line!r}"
+PY
+)
+
 echo "PASS: overview sections, readable node tables, service states, DR pairs and unchanged private CSV"

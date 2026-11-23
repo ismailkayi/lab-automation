@@ -37,7 +37,7 @@ infrastructure-only training environment.
 - [Instructor Cluster Manager Service](#instructor-cluster-manager-service)
 - [Landscape (Demo and Training)](#landscape-demo-and-training)
 - [COS Lite (Demo and Training)](#cos-lite-demo-and-training)
-- [Instructor MAAS Demo](#instructor-maas-demo)
+- [MAAS (Demo and Training)](#maas-demo-and-training)
 - [Lab Overview](#lab-overview)
 - [Manage Existing Labs](#manage-existing-labs)
 - [Access a Lab](#access-a-lab)
@@ -269,7 +269,7 @@ INSTRUCTOR SERVICES
   9) Cluster Manager (central view of MicroClouds; participant accounts)
  10) Landscape 26.04 (demo or training)
  11) COS Lite (Grafana, Prometheus, Loki; demo or training)
- 12) MAAS 3.8 (commission, deploy and release demo machines)
+ 12) MAAS 3.8 (demo or training)
 
   0) Exit
 ```
@@ -1007,16 +1007,26 @@ State: `~/.local/state/lab-automation/cos/` (`settings.env`, `access.env`,
 `setup.log`, plus `host-config/` in demo mode or `otel-collector.yaml` and
 `participant-instructions.txt` in training mode).
 
-## Instructor MAAS Demo
+## MAAS (Demo and Training)
 
-Select **12) MAAS** for a short instructor-led demonstration of the MAAS
-machine lifecycle: commission, deploy and release. Setup installs MAAS and
-leaves two commissioned machines **Ready**; you deploy and release them live.
-Remove the demo with **8) Destroy Environments > MAAS demo**.
+Select **12) MAAS** to deploy MAAS, PostgreSQL and an inner LXD VM host in one
+dedicated VM (`lab-maas` on `lab-maasbr0`). On first install, option 12 asks
+which profile to set up:
 
-| Component | Instance | Resources |
+- **1) Demo** (default): prepares two Ready machines (`maas-demo-01` and
+  `maas-demo-02`) for an instructor-led walkthrough.
+- **2) Training**: asks how many Ready machines to prepare (`1-20`), scales
+  `lab-maas` memory and disk automatically, isolates each machine (`maas-lab-01`
+  .. `maas-lab-NN`) in its own resource pool (`lab-01` .. `lab-NN`), and creates
+  a dedicated non-admin account (`lab01` .. `labNN`) per machine.
+
+Only one profile can be installed on a host at a time. Rerunning option 12
+reuses the saved profile and resumes an interrupted setup; to switch profiles,
+remove the existing installation first with **8) Destroy Environments**.
+
+| Component | Instance | Default resources |
 | --- | --- | --- |
-| MAAS (region and rack controller), PostgreSQL and an LXD host that provides the demo machines | `lab-maas` (Ubuntu VM) on its own bridge `lab-maasbr0` | 6 vCPU, 10 GiB RAM, 100 GiB disk |
+| MAAS (region and rack controller), PostgreSQL and an LXD host that provides the machines | `lab-maas` (Ubuntu VM) on its own bridge `lab-maasbr0` | Demo: 6 vCPU, 10 GiB RAM, 100 GiB disk; Training: scaled automatically (`max(10, 8 + 2*N)` GiB RAM, `max(100, 60 + 20*N)` GiB disk, 8 vCPU when `N > 4`) |
 
 - No bare-metal hardware is needed. Inside `lab-maas`, LXD supplies virtual
   machines on a private bridge (`maas-pxe`); MAAS provides DHCP and DNS and
@@ -1029,32 +1039,30 @@ Remove the demo with **8) Destroy Environments > MAAS demo**.
   `versions.env` (`MAAS_CHANNEL`, `MAAS_POSTGRESQL_CHANNEL` and
   `MAAS_LXD_CHANNEL`). The snaps are held, so they stay on their installed
   revisions. A rerun never upgrades an installed MAAS: for a different
-  version, destroy the demo and install it again.
-- Setup creates two machines, `maas-demo-01` and `maas-demo-02` (2 vCPU, 2 GiB
-  RAM and 20 GB disk each), commissions them and tags them `demo`. Both stay
-  **Ready**, so nothing is deployed until you do it live. Setup also uploads an
-  SSH key to MAAS, so every machine you deploy can be reached from the
-  instructor shell.
+  version, destroy it and install it again.
 - The installation downloads snaps and Ubuntu boot images, so its duration
-  depends mostly on the connection: about 10 to 15 minutes on a fast one.
-  Rerunning option 12 resumes a failed installation and reuses the VM. A rerun
-  never touches a machine you have allocated, deployed or released; it only
-  creates missing machines and waits for machines that are still being
-  commissioned.
+  depends mostly on the connection: about 10 to 15 minutes on a fast one (plus
+  ~1-2 minutes per additional training machine). Rerunning option 12 resumes a
+  failed installation and reuses the VM. A rerun never touches a machine that
+  has been allocated, deployed or released; it only creates missing machines
+  and waits for machines that are still being commissioned.
 
 Besides the versions in `versions.env`, option 12 reads these environment
 variables when it starts:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MAAS_VM_CPU`, `MAAS_VM_MEMORY_GIB`, `MAAS_VM_DISK_GIB` | `6`, `10`, `100` | Size of the VM, applied when it is created |
-| `MAAS_TARGET_COUNT` | `2` | Number of demo machines. Raising it on a rerun adds machines |
+| `MAAS_PROFILE` | interactive prompt (`demo` on EOF) | Preselect `demo` or `training` without prompting |
+| `MAAS_VM_CPU`, `MAAS_VM_MEMORY_GIB`, `MAAS_VM_DISK_GIB` | `6`, `10`, `100` (auto-scaled in training) | Size of `lab-maas`, applied when the VM is created |
+| `MAAS_TARGET_COUNT` | `2` (or prompted `1-20` in training) | Number of Ready machines to prepare |
 
-The summary at the end, and **7) Lab overview**, show the web UI address and
-the `admin` login with its generated password. The web UI uses plain HTTP;
-browsers on this host can open it directly, and browsers on other machines need
-a route to the `lab-maasbr0` subnet. For the CLI, run
-`lxc exec lab-maas -- bash`; the profile `admin` is already logged in.
+### Demo profile
+
+- Setup creates two machines, `maas-demo-01` and `maas-demo-02` (2 vCPU, 2 GiB
+  RAM and 20 GB disk each), commissions them and tags them `demo`. Both stay
+  **Ready**, so nothing is deployed until you do it live. Setup also uploads an
+  SSH key to MAAS, so every machine you deploy can be reached from the
+  instructor shell.
 
 Demo flow:
 
@@ -1072,6 +1080,28 @@ Demo flow:
    because every deployment creates new host keys.
 4. **Release** the machines to return them to Ready.
 
+### Training profile
+
+- Option 12 asks how many Ready machines to prepare (`1-20`) and composes/commissions
+  `maas-lab-01` .. `maas-lab-NN` (tagged `training`) in small batches of up to 3.
+- MAAS 3.8 pool/group permissions restrict the default `Users` group so each
+  non-admin account (`lab01` .. `labNN`, passwords `admingroup1` .. `admingroupN`)
+  sees and deploys/releases **only** the machine in its own resource pool
+  (`lab-01` .. `lab-NN`).
+- Setup writes two owner-only files under `~/.local/state/lab-automation/maas/`:
+  - `participant-access.csv`: `username,password,maas_url,pool,machine` for each slot;
+  - `participant-instructions.txt`: MAAS web UI URL and the ready-to-paste
+    `cloud-init` snippet for Task 1.
+- The participant tasks are UI-only (no SSH to the inner PXE network) and are
+  documented in the training document and lab answer key ("Optional Lab: MAAS
+  Bare-Metal Provisioning").
+
+The summary at the end, and **7) Lab overview**, show the web UI address and
+the `admin` login with its generated password. The web UI uses plain HTTP;
+browsers on this host can open it directly, and browsers on other machines need
+a route to the `lab-maasbr0` subnet. For the CLI, run
+`lxc exec lab-maas -- bash`; the profile `admin` is already logged in.
+
 The same lifecycle from the instructor shell (`lxc exec lab-maas -- bash`):
 
 ```bash
@@ -1081,7 +1111,8 @@ maas admin machine release <system_id>
 ```
 
 State: `~/.local/state/lab-automation/maas/` (`settings.env`, `access.env`,
-`setup.log`).
+`setup.log`, plus `participant-access.csv` and `participant-instructions.txt`
+in training mode).
 
 ## Lab Overview
 
@@ -1375,8 +1406,8 @@ sharing logs.
 | `scripts/cos.sh` | COS Lite lifecycle (demo and training profiles) and host LXD monitoring settings |
 | `scripts/cos_guest.sh` | Canonical Kubernetes, Juju and COS Lite installation inside `lab-cos` |
 | `scripts/cos_node_dashboard.json` | Grafana Node dashboard imported by the COS Lite training profile |
-| `scripts/maas.sh` | Instructor MAAS demo lifecycle |
-| `scripts/maas_guest.sh` | MAAS, the LXD machine host and machine commissioning inside the demo VM |
+| `scripts/maas.sh` | MAAS lifecycle (demo and training profiles) |
+| `scripts/maas_guest.sh` | MAAS, the LXD machine host, commissioning and training pools/accounts inside `lab-maas` |
 | `scripts/lab_overview.sh` | Instructor lab overview |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |

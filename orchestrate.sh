@@ -3228,7 +3228,7 @@ run_batch_deployments() {
 
 destroy_menu() {
     local envs=() i="" env_idx="" selected_env="" destroy_confirm=""
-    local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found="" landscape_profile="" cos_profile=""
+    local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found="" landscape_profile="" cos_profile="" maas_profile=""
     local env_prefix="" env_scenario="" env_deployment_mode="" current_microcloud_node_count=3
 
     # The list is shown again after every destroy; 0 returns to the main menu.
@@ -3265,7 +3265,9 @@ destroy_menu() {
             cos_index=${#envs[@]}
         fi
         if maas_installed; then
-            envs+=("MAAS demo (${MAAS_VM} + ${MAAS_NETWORK})")
+            maas_profile="$(maas_saved_profile)"
+            [[ "$maas_profile" == "training" ]] || maas_profile="demo"
+            envs+=("MAAS ${maas_profile} (${MAAS_VM} + ${MAAS_NETWORK})")
             maas_index=${#envs[@]}
         fi
 
@@ -3327,8 +3329,13 @@ destroy_menu() {
             continue
         fi
         if (( env_idx == maas_index )); then
-            log_warn "This deletes ${MAAS_VM} and ${MAAS_NETWORK}; the demo machines inside the VM are deleted with it."
-            read -r -p "Type 'yes' to destroy the MAAS demo: " destroy_confirm || destroy_confirm=""
+            if [[ "$maas_profile" == "training" ]]; then
+                log_warn "This deletes ${MAAS_VM}, ${MAAS_NETWORK} and the saved MAAS training files; the training machines inside the VM are deleted with it."
+                read -r -p "Type 'yes' to destroy the MAAS training environment: " destroy_confirm || destroy_confirm=""
+            else
+                log_warn "This deletes ${MAAS_VM} and ${MAAS_NETWORK}; the demo machines inside the VM are deleted with it."
+                read -r -p "Type 'yes' to destroy the MAAS demo: " destroy_confirm || destroy_confirm=""
+            fi
             [[ "$destroy_confirm" == "yes" ]] || { echo "Cancelled."; continue; }
             maas_destroy || return 1
             continue
@@ -3448,7 +3455,7 @@ print_main_menu() {
     echo "  9) Cluster Manager (central view of MicroClouds; participant accounts)"
     echo " 10) Landscape ${LANDSCAPE_RELEASE} (demo or training)"
     echo " 11) COS Lite (Grafana, Prometheus, Loki; demo or training)"
-    echo " 12) MAAS ${MAAS_CHANNEL%%/*} (commission, deploy and release demo machines)"
+    echo " 12) MAAS ${MAAS_CHANNEL%%/*} (demo or training)"
     echo ""
     echo "  0) Exit"
     echo ""

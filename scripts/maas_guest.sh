@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs inside the MAAS demo VM. Safe to rerun: every step checks what
-# already exists and only creates what is missing.
+# Runs inside the MAAS VM (demo or training profile). Safe to rerun: every step
+# checks what already exists and only creates what is missing.
 set -Eeuo pipefail
 
 export PATH="$PATH:/snap/bin"
@@ -12,7 +12,15 @@ source /root/maas.env
 # The host passes MAAS_IP, MAAS_TARGET_COUNT and the versions from versions.env.
 : "${MAAS_IP:?MAAS_IP is not set}" "${MAAS_CHANNEL:?}" "${MAAS_POSTGRESQL_CHANNEL:?}" \
     "${MAAS_LXD_CHANNEL:?}" "${MAAS_DEPLOY_SERIES:?}"
-TARGET_COUNT="${MAAS_TARGET_COUNT:-2}"
+PROFILE="${PROFILE:-demo}"
+case "$PROFILE" in
+    demo | training) ;;
+    *)
+        echo "ERROR: unsupported MAAS profile '${PROFILE}'." >&2
+        false
+        ;;
+esac
+TARGET_COUNT="${MAAS_TARGET_COUNT:-${TARGET_COUNT:-2}}"
 
 SERIES="$MAAS_DEPLOY_SERIES"
 MAAS_URL="http://${MAAS_IP}:5240/MAAS"
@@ -215,6 +223,105 @@ wait_machine() {
         sleep 10
     done
 }
+
+finish_training() {
+    local batch_size=3 index start end slot name id status pool_name pool_id
+    local users_gid ent group_id username password current_pool
+    local -a batch=()
+
+    step "Composing ${TARGET_COUNT} training machines, pools and isolated accounts (training profile)"
+    mcli tags read | jq -e 'any(.[]; .name == "training")' >/dev/null \
+        || mcli tags create name=training comment="Machines created for MAAS training" >/dev/null
+
+    # Compose and commission in small batches so inner VMs do not saturate host CPU/RAM.
+    for (( start = 1; start <= TARGET_COUNT; start += batch_size )); do
+        end=$(( start + batch_size - 1 ))
+        (( end > TARGET_COUNT )) && end="$TARGET_COUNT"
+        batch=()
+        for (( index = start; index <= end; index++ )); do
+            slot="$(printf '%02d' "$index")"
+            name="maas-lab-${slot}"
+            batch+=("$name")
+            if [[ -z "$(machine_id "$name")" ]]; then
+                mcli vm-host compose "$VM_HOST_ID" hostname="$name" cores="$TARGET_CORES" \
+                    memory="$TARGET_MEMORY_MIB" storage="root:${TARGET_DISK_GB}" >/dev/null
+            fi
+        done
+        for name in "${batch[@]}"; do
+            id="$(machine_id "$name")"
+            echo "    ${name} (${id})"
+            status="$(machine_status "$id")"
+            [[ "$status" == "Failed commissioning" ]] && mcli machine commission "$id" >/dev/null
+            case "$status" in
+                New | Commissioning | Testing | "Failed commissioning") wait_machine "$id" Ready 1800 ;;
+            esac
+            mcli tag update-nodes training add="$id" >/dev/null
+        done
+    done
+
+    # Restrict the default Users group so non-admin accounts see only their own pool.
+    users_gid="$(mcli user-groups read | jq -r '[.[] | select(.name == "Users")] | first | .id // empty')"
+    if [[ -n "$users_gid" ]]; then
+        for ent in can_deploy_machines can_view_available_machines; do
+            if mcli user-group list-entitlements "$users_gid" | jq -e --arg e "$ent" \
+                'any(.[]; .resource_type == "maas" and .resource_id == 0 and .entitlement == $e)' >/dev/null; then
+                mcli user-group remove-entitlement "$users_gid" resource_type=maas resource_id=0 entitlement="$ent" >/dev/null
+            fi
+        done
+    fi
+
+    for (( index = 1; index <= TARGET_COUNT; index++ )); do
+        slot="$(printf '%02d' "$index")"
+        name="maas-lab-${slot}"
+        pool_name="lab-${slot}"
+        username="lab${slot}"
+        password="admingroup${index}"
+        id="$(machine_id "$name")"
+
+        pool_id="$(mcli resource-pools read | jq -r --arg p "$pool_name" '[.[] | select(.name == $p)] | first | .id // empty')"
+        if [[ -z "$pool_id" ]]; then
+            pool_id="$(mcli resource-pools create name="$pool_name" description="MAAS training pool ${slot}" | jq -r '.id')"
+        fi
+        current_pool="$(mcli machine read "$id" | jq -r '.pool.name // empty')"
+        if [[ "$current_pool" != "$pool_name" ]]; then
+            mcli machine update "$id" pool="$pool_name" >/dev/null
+        fi
+
+        group_id="$(mcli user-groups read | jq -r --arg g "$pool_name" '[.[] | select(.name == $g)] | first | .id // empty')"
+        if [[ -z "$group_id" ]]; then
+            group_id="$(mcli user-groups create name="$pool_name" description="MAAS training group ${slot}" | jq -r '.id')"
+        fi
+        # MAAS 3.8 UI (MachineActionMenu) requires can_edit_machines on the pool to
+        # enable Release and other actions besides Deploy; scoped strictly to this pool.
+        if ! mcli user-group list-entitlements "$group_id" | jq -e --argjson pid "$pool_id" \
+            'any(.[]; .resource_type == "pool" and .resource_id == $pid and .entitlement == "can_edit_machines")' >/dev/null; then
+            mcli user-group add-entitlement "$group_id" resource_type=pool resource_id="$pool_id" entitlement=can_edit_machines >/dev/null
+        fi
+
+        if ! mcli users read | jq -e --arg u "$username" 'any(.[]; .username == $u)' >/dev/null; then
+            mcli users create username="$username" email="${username}@maas.training" password="$password" is_superuser=0 >/dev/null
+        fi
+        if ! mcli user-group list-members "$group_id" | jq -e --arg u "$username" 'any(.[]; .username == $u)' >/dev/null; then
+            mcli user-group add-member "$group_id" username="$username" >/dev/null
+        fi
+    done
+
+    MAAS_VERSION="$(snap list maas | awk 'NR == 2 {print $2}')"
+    MACHINES="$(mcli machines read | jq -r '[.[] | select(.hostname | startswith("maas-lab-")) | "\(.hostname): \(.status_name)\(if .status_name == "Deployed" then " (\(.ip_addresses[0]))" else "" end)"] | sort | join("; ")')"
+    (
+        umask 077
+        printf 'PROFILE=training\nMAAS_IP=%q\nMAAS_VERSION=%q\nTARGET_COUNT=%q\nMACHINES=%q\n' \
+            "$MAAS_IP" "$MAAS_VERSION" "$TARGET_COUNT" "$MACHINES" > /root/maas-access.env
+    )
+    echo
+    echo "MAAS (training) is ready: ${MAAS_URL}"
+    echo "Machines: ${MACHINES}"
+}
+
+if [[ "$PROFILE" == "training" ]]; then
+    finish_training
+    exit 0
+fi
 
 step "Composing ${TARGET_COUNT} demo machines and waiting until they are Ready"
 NAMES=()
