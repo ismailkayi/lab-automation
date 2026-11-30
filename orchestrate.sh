@@ -430,20 +430,16 @@ configure_k8s_sizing() {
         if sizing_budget=$(get_batch_sizing_budget); then
             read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
         else
-            log_warn "Soft CPU/RAM budget is already full; offering minimum Kubernetes sizing (overcommit requires confirmation)."
-            usable_cpu="$node_count"
-            usable_ram_mb=$((node_count * 1024))
+            log_warn "Soft CPU/RAM budget is already full; offering minimum workable Kubernetes sizing (2 vCPU / 4 GiB per node; overcommit requires confirmation)."
+            usable_cpu=0
+            usable_ram_mb=0
         fi
-        minimum_cpu=1
-        minimum_ram_gb=1
-        cpu_tiers=(1 "${cpu_tiers[@]}")
-        memory_tiers=(1 2 3 4 6 8 12 16 24 32 48 64 96 128)
-        if (( usable_cpu < node_count || usable_ram_mb < node_count * 1024 )); then
-            log_warn "Remaining soft capacity (${usable_cpu} vCPU / $((usable_ram_mb / 1024)) GiB per lab) is below ${node_count} Kubernetes nodes; offering 1 vCPU / 1 GiB minimum."
-            (( usable_cpu < node_count )) && usable_cpu="$node_count"
-            (( usable_ram_mb < node_count * 1024 )) && usable_ram_mb=$((node_count * 1024))
-        fi
+        minimum_cpu=2
+        minimum_ram_gb=4
+        cpu_tiers=(2 4 6 8 10 12)
+        memory_tiers=(4 6 8 12 16 24 32 48 64 96 128)
         balanced_cpu_budget=$(get_balanced_cpu_budget "$usable_cpu" "$node_count")
+        (( balanced_cpu_budget < node_count * 2 )) && balanced_cpu_budget=$((node_count * 2))
     else
         reserve_cpu=$(( cpu_total / 5 ))
         if (( reserve_cpu < 2 )); then reserve_cpu=2; fi
@@ -457,19 +453,24 @@ configure_k8s_sizing() {
         balanced_cpu_budget="$usable_cpu"
     fi
     usable_ram_gb=$(( usable_ram_mb / 1024 ))
+    local sizing_ram_gb="$usable_ram_gb"
+    (( sizing_ram_gb < node_count * 4 )) && sizing_ram_gb=$((node_count * 4))
 
     raw_cpu_per_node=$(( balanced_cpu_budget / node_count ))
-    raw_ram_per_node_gb=$(( usable_ram_gb / node_count ))
+    raw_ram_per_node_gb=$(( sizing_ram_gb / node_count ))
     if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
         host_cpu_per_node=$(( usable_cpu / node_count ))
-        host_ram_per_node_gb=$(( usable_ram_gb / node_count ))
+        (( host_cpu_per_node < 2 )) && host_cpu_per_node=2
+        host_ram_per_node_gb=$(( sizing_ram_gb / node_count ))
     else
         host_cpu_per_node=$(( cpu_total / node_count ))
         host_ram_per_node_gb=$(( host_ram_gb / node_count ))
     fi
 
     balanced_cp_cpu=$(pick_floor_tier "$(round_down_even $(( (raw_cpu_per_node * 125) / 100 )) 2)" "${cpu_tiers[@]}")
+    (( balanced_cp_cpu > 8 )) && balanced_cp_cpu=8
     balanced_worker_cpu=$(pick_floor_tier "$(round_down_even $(( (raw_cpu_per_node * 90) / 100 )) 2)" "${cpu_tiers[@]}")
+    (( balanced_worker_cpu > 8 )) && balanced_worker_cpu=8
 
     balanced_cp_ram_gb=$(pick_floor_tier $(( (raw_ram_per_node_gb * 135) / 100 )) "${memory_tiers[@]}")
     balanced_worker_ram_gb=$(pick_floor_tier $(( (raw_ram_per_node_gb * 85) / 100 )) "${memory_tiers[@]}")
@@ -477,16 +478,20 @@ configure_k8s_sizing() {
     read -r balanced_cp_cpu balanced_cp_ram_gb balanced_worker_cpu balanced_worker_ram_gb < <(
         fit_k8s_profile_to_host \
             "$balanced_cp_cpu" "$balanced_cp_ram_gb" "$balanced_worker_cpu" "$balanced_worker_ram_gb" \
-            "$cp_count" "$worker_count" "$balanced_cpu_budget" "$usable_ram_gb" "$minimum_cpu" "$minimum_ram_gb"
+            "$cp_count" "$worker_count" "$balanced_cpu_budget" "$sizing_ram_gb" "$minimum_cpu" "$minimum_ram_gb"
     )
 
     conservative_cp_cpu=$(pick_previous_tier "$balanced_cp_cpu" "${cpu_tiers[@]}")
+    (( conservative_cp_cpu > 4 )) && conservative_cp_cpu=4
     conservative_worker_cpu=$(pick_previous_tier "$balanced_worker_cpu" "${cpu_tiers[@]}")
+    (( conservative_worker_cpu > 4 )) && conservative_worker_cpu=4
     conservative_cp_ram_gb=$(pick_previous_tier "$balanced_cp_ram_gb" "${memory_tiers[@]}")
     conservative_worker_ram_gb=$(pick_previous_tier "$balanced_worker_ram_gb" "${memory_tiers[@]}")
 
     performance_cp_cpu=$(pick_next_tier "$balanced_cp_cpu" "$(round_down_even "$host_cpu_per_node" "$balanced_cp_cpu")" "${cpu_tiers[@]}")
+    (( performance_cp_cpu > 12 )) && performance_cp_cpu=12
     performance_worker_cpu=$(pick_next_tier "$balanced_worker_cpu" "$(round_down_even "$host_cpu_per_node" "$balanced_worker_cpu")" "${cpu_tiers[@]}")
+    (( performance_worker_cpu > 12 )) && performance_worker_cpu=12
     performance_cp_ram_gb=$(pick_next_tier "$balanced_cp_ram_gb" "$(pick_floor_tier "$host_ram_per_node_gb" "${memory_tiers[@]}")" "${memory_tiers[@]}")
     performance_worker_ram_gb=$(pick_next_tier "$balanced_worker_ram_gb" "$(pick_floor_tier "$host_ram_per_node_gb" "${memory_tiers[@]}")" "${memory_tiers[@]}")
 
@@ -606,13 +611,13 @@ configure_k8s_sizing() {
         profile_worker_ram_gb=$(normalize_decimal "$profile_worker_ram_gb")
     fi
 
-    if (( profile_cp_cpu < 1 || profile_cp_ram_gb < 1 )); then
-        echo "Invalid control-plane sizing bounds. Minimums: cpu>=1, memory>=1GB."
+    if (( profile_cp_cpu < 2 || profile_cp_ram_gb < 4 )); then
+        echo "Invalid control-plane sizing bounds. Minimums: cpu>=2, memory>=4GB."
         exit 1
     fi
 
-    if (( worker_count > 0 && (profile_worker_cpu < 1 || profile_worker_ram_gb < 1) )); then
-        echo "Invalid worker sizing bounds. Minimums: cpu>=1, memory>=1GB."
+    if (( worker_count > 0 && (profile_worker_cpu < 2 || profile_worker_ram_gb < 4) )); then
+        echo "Invalid worker sizing bounds. Minimums: cpu>=2, memory>=4GB."
         exit 1
     fi
 
@@ -754,11 +759,12 @@ configure_microcloud_sizing() {
         if sizing_budget=$(get_batch_sizing_budget); then
             read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
         else
-            log_warn "Soft CPU/RAM budget is already full; offering minimum MicroCloud sizing (overcommit requires confirmation)."
-            usable_cpu="$node_count"
-            usable_ram_mb=$((node_count * 1024))
+            log_warn "Soft CPU/RAM budget is already full; offering minimum workable MicroCloud sizing (2 vCPU / 4 GiB per node; overcommit requires confirmation)."
+            usable_cpu=0
+            usable_ram_mb=0
         fi
         balanced_cpu_budget=$(get_balanced_cpu_budget "$usable_cpu" "$node_count")
+        (( balanced_cpu_budget < node_count * 2 )) && balanced_cpu_budget=$((node_count * 2))
     else
         reserve_cpu=$(( cpu_total / 5 ))
         if (( reserve_cpu < 2 )); then reserve_cpu=2; fi
@@ -780,15 +786,12 @@ configure_microcloud_sizing() {
         per_node_extra_disk_gib="$MICROCLOUD_LOCAL_DISK_GIB"
     fi
 
-    if (( usable_cpu < node_count )); then
-        log_warn "Soft CPU budget (${usable_cpu} vCPU per lab) is below ${node_count} MicroCloud nodes; offering 1 vCPU minimum."
-        usable_cpu="$node_count"
-        balanced_cpu_budget="$node_count"
+    if (( usable_cpu < node_count * 2 )); then
+        log_warn "Soft CPU budget (${usable_cpu} vCPU per lab) is below the workable ${node_count}x2 vCPU floor; offering 2 vCPU per node (overcommit requires confirmation)."
     fi
 
-    if (( usable_ram_mb < node_count * 1024 )); then
-        log_warn "Soft RAM budget (${usable_ram_mb} MiB per lab) is below ${node_count} MicroCloud nodes; offering 1 GiB minimum."
-        usable_ram_mb=$((node_count * 1024))
+    if (( usable_ram_mb < node_count * 4096 )); then
+        log_warn "Soft RAM budget ($((usable_ram_mb / 1024)) GiB per lab) is below the workable ${node_count}x4 GiB floor; offering 4 GiB per node (overcommit requires confirmation)."
     fi
 
     if (( usable_disk_gib < node_count * (20 + 10 + per_node_extra_disk_gib) )); then
@@ -800,30 +803,32 @@ configure_microcloud_sizing() {
     balanced_root_gib=40
     performance_root_gib=50
 
+    # Enforce workable per-node CPU floor (2 vCPU) and sensible automatic caps
+    # (conservative <= 4, balanced <= 8, performance <= 12; higher values remain available via custom).
     raw_balanced_cpu=$(( balanced_cpu_budget / node_count ))
-    if [[ "$DEPLOYMENT_SCOPE" == "batch" && "$raw_balanced_cpu" -lt 2 ]]; then
-        balanced_cpu=1
-    else
-        balanced_cpu=$(round_down_even "$raw_balanced_cpu" 2)
-    fi
+    (( raw_balanced_cpu < 2 )) && raw_balanced_cpu=2
+    balanced_cpu=$(round_down_even "$raw_balanced_cpu" 2)
+    (( balanced_cpu > 8 )) && balanced_cpu=8
     conservative_cpu=$(( balanced_cpu - 2 ))
-    if (( conservative_cpu < 1 )); then conservative_cpu=1; fi
-    if [[ "$DEPLOYMENT_SCOPE" == "batch" && $((usable_cpu / node_count)) -lt 2 ]]; then
-        performance_cpu_limit=1
-    else
-        performance_cpu_limit=$(round_down_even $(( usable_cpu / node_count )) "$balanced_cpu")
-    fi
+    (( conservative_cpu < 2 )) && conservative_cpu=2
+    (( conservative_cpu > 4 )) && conservative_cpu=4
+    local eff_usable_cpu_per_node=$(( usable_cpu / node_count ))
+    (( eff_usable_cpu_per_node < balanced_cpu )) && eff_usable_cpu_per_node="$balanced_cpu"
+    performance_cpu_limit=$(round_down_even "$eff_usable_cpu_per_node" "$balanced_cpu")
     performance_cpu=$(( balanced_cpu + 2 ))
     if (( performance_cpu > performance_cpu_limit )); then
         performance_cpu="$performance_cpu_limit"
     fi
+    (( performance_cpu > 12 )) && performance_cpu=12
 
-    raw_balanced_memory_gb=$(( usable_ram_mb / (node_count * 1024) ))
+    local sizing_ram_mb="$usable_ram_mb"
+    (( sizing_ram_mb < node_count * 4096 )) && sizing_ram_mb=$((node_count * 4096))
+    raw_balanced_memory_gb=$(( sizing_ram_mb / (node_count * 1024) ))
     if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
-        balanced_memory_gb=$(pick_floor_tier "$raw_balanced_memory_gb" 1 2 3 4 6 8 12 16 24 32 48 64 96 128)
-        conservative_memory_gb=$(pick_previous_tier "$balanced_memory_gb" 1 2 3 4 6 8 12 16 24 32 48 64 96 128)
+        balanced_memory_gb=$(pick_floor_tier "$raw_balanced_memory_gb" 4 6 8 12 16 24 32 48 64 96 128)
+        conservative_memory_gb=$(pick_previous_tier "$balanced_memory_gb" 4 6 8 12 16 24 32 48 64 96 128)
         performance_memory_cap_gb="$raw_balanced_memory_gb"
-        performance_memory_gb=$(pick_next_tier "$balanced_memory_gb" "$performance_memory_cap_gb" 1 2 3 4 6 8 12 16 24 32 48 64 96 128)
+        performance_memory_gb=$(pick_next_tier "$balanced_memory_gb" "$performance_memory_cap_gb" 4 6 8 12 16 24 32 48 64 96 128)
         suggested_disk_gib=$((usable_disk_gib / BATCH_LAB_COUNT))
     else
         balanced_memory_gb=$(pick_floor_tier "$raw_balanced_memory_gb" 8 12 16 24 32 48 64 96 128)
@@ -932,8 +937,8 @@ configure_microcloud_sizing() {
         MICROCLOUD_CEPH_DISK_GIB=$(normalize_decimal "$MICROCLOUD_CEPH_DISK_GIB")
     fi
 
-    if (( MICROCLOUD_NODE_CPU < 1 || MICROCLOUD_NODE_MEMORY_MB < 1024 || MICROCLOUD_ROOT_DISK_GIB < 20 || MICROCLOUD_CEPH_DISK_GIB < 10 )); then
-        echo "Invalid MicroCloud sizing bounds. Minimums: cpu>=1, memory>=1GB, root>=20GB, ceph>=10GB."
+    if (( MICROCLOUD_NODE_CPU < 2 || MICROCLOUD_NODE_MEMORY_MB < 4096 || MICROCLOUD_ROOT_DISK_GIB < 20 || MICROCLOUD_CEPH_DISK_GIB < 10 )); then
+        echo "Invalid MicroCloud sizing bounds. Minimums: cpu>=2, memory>=4GB, root>=20GB, ceph>=10GB."
         exit 1
     fi
     selected_memory_gb=$(( (MICROCLOUD_NODE_MEMORY_MB + 1023) / 1024 ))

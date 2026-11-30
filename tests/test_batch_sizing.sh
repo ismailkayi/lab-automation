@@ -112,12 +112,14 @@ grep -Fq "288 vCPU (3.00:1)" "$TEST_LOG" || fail "actual CPU sharing must be rep
 
 BATCH_LAB_COUNT=2
 configure_microcloud_sizing 3 >"$TEST_LOG" <<< "balanced"
+assert_equal "8" "$MICROCLOUD_NODE_CPU" "2-lab balanced CPU capped at sensible 8 vCPU"
 larger_cpu="$MICROCLOUD_NODE_CPU"
 larger_memory="$MICROCLOUD_NODE_MEMORY_MB"
-BATCH_LAB_COUNT=12
+BATCH_LAB_COUNT=24
 configure_microcloud_sizing 3 >"$TEST_LOG" <<< "balanced"
 (( MICROCLOUD_NODE_CPU < larger_cpu && MICROCLOUD_NODE_MEMORY_MB < larger_memory )) \
     || fail "more labs must receive smaller recommendations"
+BATCH_LAB_COUNT=12
 
 mock_instances="foreign-node"
 mock_cpu=96
@@ -165,7 +167,8 @@ for profile in conservative balanced performance; do
     configure_k8s_sizing 3 1 >"$TEST_LOG" <<< "$profile"
     print_batch_capacity_plan >>"$TEST_LOG"
 done
-expect_failure "Values were not resized" configure_k8s_sizing 3 1 <<< $'custom\n11\n8\n1\n8'
+expect_failure "Values were not resized" configure_k8s_sizing 3 1 <<< $'custom\n11\n8\n2\n8'
+expect_failure "Minimums: cpu>=2, memory>=4GB" configure_k8s_sizing 3 1 <<< $'custom\n2\n2\n1\n2'
 configure_k8s_sizing 3 1 >"$TEST_LOG" <<< $'custom\n4\n8\n4\n4'
 assert_equal "4 8 4 4" \
     "$K8S_CONTROL_PLANE_CPU $K8S_CONTROL_PLANE_MEMORY_GIB $K8S_WORKER_CPU $K8S_WORKER_MEMORY_GIB" \
@@ -189,24 +192,25 @@ mock_host_cpu=2
 mock_host_memory_mib=12288
 BATCH_LAB_COUNT=2
 scenario=microcloud
-configure_microcloud_sizing 3 >"$TEST_LOG" <<< "balanced"
-assert_equal "1 1024" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "small batch minimum sizing"
+expect_failure "Minimums: cpu>=2, memory>=4GB" configure_microcloud_sizing 3 <<< $'custom\n1\n2\n40\n50'
+configure_microcloud_sizing 3 >"$TEST_LOG" 2>&1 <<< $'balanced\ny'
+assert_equal "2 4096" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "small batch workable 2vCPU/4GB floor"
 scenario=k8s-snap
-configure_k8s_sizing 1 1 >"$TEST_LOG" <<< "balanced"
-assert_equal "2 2 1 1" \
+configure_k8s_sizing 1 1 >"$TEST_LOG" 2>&1 <<< $'balanced\ny'
+assert_equal "2 4 2 4" \
     "$K8S_CONTROL_PLANE_CPU $K8S_CONTROL_PLANE_MEMORY_GIB $K8S_WORKER_CPU $K8S_WORKER_MEMORY_GIB" \
-    "small Kubernetes recommendations fit the remaining capacity"
+    "small Kubernetes workable 2vCPU/4GB floor"
 
 mock_host_cpu=96
 mock_host_memory_mib=524288
 DEPLOYMENT_SCOPE=single
 scenario=microcloud
 configure_microcloud_sizing 3 >"$TEST_LOG" <<< "balanced"
-assert_equal "24 131072" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "single MicroCloud sizing unchanged"
+assert_equal "8 131072" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "single MicroCloud CPU capped at 8 vCPU"
 expect_failure "only 77 vCPU remain" configure_microcloud_sizing 3 <<< $'custom\n96\n12\n40\n50'
 scenario=k8s-snap
-configure_k8s_sizing 1 1 >"$TEST_LOG" <<< $'custom\n60\n2\n60\n2'
-assert_equal "60 16" "$K8S_CONTROL_PLANE_CPU $K8S_WORKER_CPU" "single Kubernetes fitting unchanged"
+configure_k8s_sizing 1 1 >"$TEST_LOG" <<< $'custom\n60\n4\n60\n4'
+assert_equal "60 16" "$K8S_CONTROL_PLANE_CPU $K8S_WORKER_CPU" "single Kubernetes custom fitting unchanged"
 
 mock_main_environment() {
     ensure_tools() { return 0; }
@@ -288,12 +292,12 @@ fi
     MICROCLOUD_NODE_MEMORY_MB=10240
     expect_failure "exceeds 150% of physical RAM" print_batch_capacity_plan <<< "y"
 
-    # Tight host still offers minimum 1 vCPU / 1 GiB sizing instead of exiting immediately.
+    # Tight host still offers workable 2 vCPU / 4 GiB sizing instead of 1 GB or exiting immediately.
     mock_instances="foreign-node"
     mock_cpu=32
     mock_memory="30GiB"
     configure_microcloud_sizing 3 >"$TEST_LOG" 2>&1 <<< $'conservative\ny'
-    assert_equal "1 1024" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "tight host offers 1vCPU/1GiB floor"
+    assert_equal "2 4096" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "tight host offers 2vCPU/4GiB floor"
 
     # Shared service resource helper: warns + confirms on low MemAvailable, refuses if > physical RAM.
     mock_instances=""

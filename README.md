@@ -422,10 +422,14 @@ Admission rules:
 - existing LXD CPU and RAM limits are counted;
 - VMs belonging to the batch being resumed are replaced by the requested
   batch values instead of being counted twice;
-- CPU commitment must not exceed the internal 4:1 ceiling;
-- RAM is not overcommitted;
-- physical RAM must cover committed VM memory plus 15% host overhead, with at
-  least 4 GiB left for the host;
+- automatic node recommendations enforce a workable minimum of **2 vCPU and
+  4 GiB RAM per node** (even on tight hosts) and sensible automatic vCPU caps
+  (`conservative <= 4`, `balanced <= 8`, `performance <= 12`; higher values
+  remain available via `custom`);
+- when committed CPU exceeds the soft 4:1 budget or VM RAM exceeds 85% of
+  physical RAM, the orchestrator warns and asks `Continue anyway with
+  overcommit? [y/N]` (blocking unconditionally only above `10:1` CPU or `150%`
+  physical RAM);
 - the selected management subnet must have enough estimated addresses;
 - logical disk demand is reported, but may exceed current physical free space
   when the LXD storage driver provides thin or sparse volumes.
@@ -437,9 +441,10 @@ Kubernetes nodes. `balanced` targets 75% of each lab's remaining CPU budget,
 rounded to practical node sizes; `performance` can use more without exceeding
 the ceiling. Four-to-one is a maximum, not a target every batch must reach.
 
-Custom CPU and memory values are kept exactly as entered. If the complete
-batch would exceed its CPU or RAM budget, the orchestrator stops with an
-explanation instead of silently reducing the values.
+Custom CPU and memory values are kept exactly as entered (subject to the
+workable `>= 2 vCPU` and `>= 4 GB RAM` per-node floor). If the complete batch
+exceeds its soft CPU or RAM budget, the orchestrator warns and asks for
+explicit confirmation instead of silently reducing the values.
 
 If the effective limits of an existing LXD instance cannot be read or
 interpreted, batch sizing stops rather than assuming that instance uses no
