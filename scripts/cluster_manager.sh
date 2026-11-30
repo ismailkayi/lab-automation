@@ -48,6 +48,7 @@ cm_random_password() {
 }
 
 # Creates the settings file on first use; afterwards only the participant count can grow.
+# When CM_PARTICIPANT_PREFIX or CM_PARTICIPANT_COUNT is set, runs non-interactively.
 cm_prepare_settings() {
     local prefix count current subnet
     mkdir -p "$CM_STATE_DIR"
@@ -56,24 +57,39 @@ cm_prepare_settings() {
         # shellcheck source=/dev/null
         source "$CM_SETTINGS"
         current="$PARTICIPANT_COUNT"
-        read -r -p "Number of participant accounts [current: ${current}]: " count
-        count="${count:-$current}"
-        if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < current || count > 50 )); then
-            log_warn "Enter a number between ${current} and 50; existing accounts are never removed."
-            return 1
+        if [[ -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
+            count="$CM_PARTICIPANT_COUNT"
+            if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 1 || count > 50 )); then
+                log_warn "CM_PARTICIPANT_COUNT must be a number between 1 and 50 (got '${count}')."
+                return 1
+            fi
+            # Existing accounts are never removed; keep the higher count.
+            (( count < current )) && count="$current"
+        else
+            read -r -p "Number of participant accounts [current: ${current}]: " count
+            count="${count:-$current}"
+            if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < current || count > 50 )); then
+                log_warn "Enter a number between ${current} and 50; existing accounts are never removed."
+                return 1
+            fi
         fi
         sed -i "s/^PARTICIPANT_COUNT=.*/PARTICIPANT_COUNT=${count}/" "$CM_SETTINGS"
         return 0
     fi
 
-    read -r -p "Participant username prefix [student]: " prefix
-    prefix="${prefix:-student}"
+    if [[ -n "${CM_PARTICIPANT_PREFIX:-}" || -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
+        prefix="${CM_PARTICIPANT_PREFIX:-student}"
+        count="${CM_PARTICIPANT_COUNT:-12}"
+    else
+        read -r -p "Participant username prefix [student]: " prefix
+        prefix="${prefix:-student}"
+        read -r -p "Number of participant accounts [12]: " count
+        count="${count:-12}"
+    fi
     if ! [[ "$prefix" =~ ^[a-z][a-z0-9-]{0,20}$ ]]; then
         log_warn "Use lowercase letters, digits and hyphens, starting with a letter."
         return 1
     fi
-    read -r -p "Number of participant accounts [12]: " count
-    count="${count:-12}"
     if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 1 || count > 50 )); then
         log_warn "Enter a number between 1 and 50."
         return 1
@@ -93,6 +109,7 @@ EOF
 }
 
 cm_ensure_infrastructure() {
+    local -a storage_args=()
     # shellcheck source=/dev/null
     source "$CM_SETTINGS"
     if ! cm_lxc network show "local:${CM_NETWORK}" >/dev/null 2>&1; then
@@ -109,14 +126,14 @@ cm_ensure_infrastructure() {
     if ! cm_lxc info "local:${CM_VM}" >/dev/null 2>&1; then
         local available_gib
         available_gib=$(awk '/MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo)
-        if (( available_gib < 16 )); then
+        if (( available_gib < 16 )) && [[ "${CM_SKIP_RAM_PROMPT:-0}" != "1" && "${SKIP_RESOURCE_PROMPT:-0}" != "1" ]]; then
             log_warn "Only ${available_gib} GiB RAM is currently available; the service VM uses 12 GiB."
-            read -r -p "Continue anyway? [y/N]: " answer
-            [[ "${answer,,}" == "y" ]] || return 1
+            confirm_resource_overcommit "Continue anyway?" || return 1
         fi
+        [[ -n "${LXD_STORAGE_POOL:-}" ]] && storage_args=(--storage "$LXD_STORAGE_POOL")
         log_info "Creating VM ${CM_VM} (6 vCPU, 12 GiB RAM, 80 GiB disk)."
         cm_lxc launch "$CM_VM_IMAGE" "local:${CM_VM}" --vm --network "$CM_NETWORK" \
-            -c limits.cpu=6 -c limits.memory=12GiB -d root,size=80GiB \
+            "${storage_args[@]}" -c limits.cpu=6 -c limits.memory=12GiB -d root,size=80GiB \
             -c user.lab-automation.component=cluster-manager || return 1
     elif [[ "$(cm_lxc list "local:${CM_VM}" -c s -f csv)" != "RUNNING" ]]; then
         cm_lxc start "local:${CM_VM}" || return 1

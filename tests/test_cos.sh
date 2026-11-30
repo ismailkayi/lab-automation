@@ -390,6 +390,7 @@ install_stubs() {
 (
     export LXD_STORAGE_POOL=demo-pool
     COS_VM_IMAGE=ubuntu:test-image
+    check_service_resources() { :; }
     : > "$TMP/calls"
     cos_lxc() {
         echo "$*" >> "$TMP/calls"
@@ -648,6 +649,7 @@ grep -A2 'action" == "11"' "${REPO_ROOT}/orchestrate.sh" | grep -q cos_install |
     source "$COS_SETTINGS"
     export LXD_STORAGE_POOL=demo-pool
     COS_VM_IMAGE=ubuntu:test-image
+    check_service_resources() { :; }
     : > "$TMP/calls"
     cos_lxc() {
         echo "$*" >> "$TMP/calls"

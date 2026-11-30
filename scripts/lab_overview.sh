@@ -310,6 +310,9 @@ lab_overview() {
 
     print_section "Export"
     print_kv "CSV (all labs)" "$csv"
+    if [[ -d "${TRAINING_CARDS_DIR:-}" ]] && compgen -G "${TRAINING_CARDS_DIR}/*.txt" >/dev/null; then
+        print_kv "Access cards" "$TRAINING_CARDS_DIR"
+    fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

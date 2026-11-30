@@ -1,0 +1,284 @@
+#!/bin/bash
+# Tests for Menu 13 (MicroCloud Training + Shared Services), Cluster Manager
+# non-interactive mode, pending-service capacity reservation, and access cards.
+# shellcheck disable=SC2034
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../orchestrate.sh
+source "${REPO_ROOT}/orchestrate.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf -- "$TMP"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
+assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in '$1'"; }
+lxc() { fail "Unexpected real LXD call: $*"; }
+
+# 1. Cluster Manager non-interactive settings (create, grow, never shrink) and --storage + RAM skip.
+(
+    CM_STATE_DIR="$TMP/cm"
+    CM_SETTINGS="$CM_STATE_DIR/settings.env"
+    cm_pick_subnet_prefix() { echo "172.31.15"; }
+    CM_PARTICIPANT_PREFIX=team CM_PARTICIPANT_COUNT=4 cm_prepare_settings
+    [[ "$(stat -c %a "$CM_SETTINGS")" == "600" ]] || fail "CM settings must be private"
+    grep -qx 'PARTICIPANT_PREFIX=team' "$CM_SETTINGS" || fail "Prefix must be saved"
+    grep -qx 'PARTICIPANT_COUNT=4' "$CM_SETTINGS" || fail "Count must be saved"
+
+    # Growing count succeeds; requesting fewer preserves existing accounts.
+    CM_PARTICIPANT_COUNT=6 cm_prepare_settings
+    grep -qx 'PARTICIPANT_COUNT=6' "$CM_SETTINGS" || fail "Count must grow to 6"
+    CM_PARTICIPANT_COUNT=2 cm_prepare_settings
+    grep -qx 'PARTICIPANT_COUNT=6' "$CM_SETTINGS" || fail "Existing CM accounts must never shrink"
+
+    # CM_SKIP_RAM_PROMPT=1 skips low-RAM prompt and passes --storage when LXD_STORAGE_POOL is set.
+    export LXD_STORAGE_POOL=fast-pool
+    CM_VM_IMAGE=ubuntu:test-image
+    awk() { echo 8; }
+    sleep() { :; }
+    : > "$TMP/calls"
+    cm_lxc() {
+        echo "$*" >> "$TMP/calls"
+        case "$1 $2" in
+            "network show" | "info local:lab-cluster-manager") return 1 ;;
+        esac
+    }
+    CM_SKIP_RAM_PROMPT=1 cm_ensure_infrastructure > /dev/null
+    assert_contains "$(cat "$TMP/calls")" "launch ubuntu:test-image local:lab-cluster-manager --vm --network lab-cmbr0 --storage fast-pool"
+)
+
+# 2. BATCH_RESERVED_CPU / BATCH_RESERVED_MEMORY_MIB are added into get_batch_capacity.
+(
+    get_host_cpu_count() { echo 32; }
+    get_host_memory_mib() { echo 65536; }
+    get_existing_lxd_commitments() { echo "4 8192"; }
+    read -r _ _ _ _ cpu mem < <(BATCH_RESERVED_CPU=18 BATCH_RESERVED_MEMORY_MIB=43008 get_batch_capacity)
+    [[ "$cpu" == "22" && "$mem" == "51200" ]] ||
+        fail "Pending service reservation must be included in batch capacity (got cpu=$cpu mem=$mem)"
+)
+
+# 3. Prerequisite checks refuse demo-profile services and missing KVM.
+(
+    TB_USE_CM=1 TB_USE_LANDSCAPE=1 TB_USE_COS=1 TB_USE_MAAS=1
+    tb_lxc() { return 1; }
+    landscape_saved_profile() { echo "demo"; }
+    cos_saved_profile() { echo ""; }
+    maas_saved_profile() { echo ""; }
+    maas_check_kvm() { :; }
+    if output="$(tb_check_prerequisites 2>&1)"; then
+        fail "A Landscape demo must block Menu 13 when Landscape is selected"
+    fi
+    assert_contains "$output" "Landscape is currently installed with the 'demo' profile"
+
+    landscape_saved_profile() { echo "training"; }
+    cos_saved_profile() { echo "demo"; }
+    if output="$(tb_check_prerequisites 2>&1)"; then
+        fail "A COS demo must block Menu 13 when COS is selected"
+    fi
+    assert_contains "$output" "COS Lite is currently installed with the 'demo' profile"
+
+    cos_saved_profile() { echo ""; }
+    maas_saved_profile() { echo "demo"; }
+    if output="$(tb_check_prerequisites 2>&1)"; then
+        fail "A MAAS demo must block Menu 13 when MAAS is selected"
+    fi
+    assert_contains "$output" "MAAS is currently installed with the 'demo' profile"
+
+    maas_saved_profile() { echo ""; }
+    maas_check_kvm() { return 1; }
+    if tb_check_prerequisites >/dev/null 2>&1; then
+        fail "Missing KVM must block Menu 13 when MAAS is selected"
+    fi
+    TB_USE_MAAS=0
+    tb_check_prerequisites
+)
+
+# 4. Pending service resource calculation skips already-existing VMs and scales MAAS.
+(
+    TB_USE_CM=1 TB_USE_LANDSCAPE=1 TB_USE_COS=1 TB_USE_MAAS=1 TB_MAAS_COUNT=3
+    MAAS_CPU_OVERRIDDEN="" MAAS_MEMORY_OVERRIDDEN="" MAAS_DISK_OVERRIDDEN=""
+    tb_lxc() { return 1; }
+    read -r cpu mem_mib disk_gib < <(tb_compute_pending_service_resources)
+    # CM (6/12/80) + Landscape (2/8/40) + COS (4/12/60) + MAAS 3 targets (6/14/120) = 18 vCPU, 46 GiB, 300 GiB
+    [[ "$cpu" == "18" && "$mem_mib" == "$((46 * 1024))" && "$disk_gib" == "300" ]] ||
+        fail "Unexpected all-new service budget: $cpu $mem_mib $disk_gib"
+
+    # Existing lab-cluster-manager is excluded from pending budget.
+    tb_lxc() { [[ "$*" == "info local:lab-cluster-manager" ]]; }
+    read -r cpu mem_mib disk_gib < <(tb_compute_pending_service_resources)
+    [[ "$cpu" == "12" && "$mem_mib" == "$((34 * 1024))" && "$disk_gib" == "220" ]] ||
+        fail "Existing CM VM must not be double-counted: $cpu $mem_mib $disk_gib"
+)
+
+# 5. Access cards: permissions, DR pairs, MAAS pair mapping, and no admin password leak in student cards.
+(
+    TRAINING_ACCESS_DIR="$TMP/access"
+    TRAINING_CARDS_DIR="$TRAINING_ACCESS_DIR/cards"
+    TRAINING_INSTRUCTOR_SUMMARY="$TRAINING_ACCESS_DIR/instructor-summary.txt"
+    CM_STATE_DIR="$TMP/cm-cards"
+    LANDSCAPE_SETTINGS="$TMP/ls-cards.env"
+    LANDSCAPE_REGISTER_SCRIPT="$TMP/register-node.sh"
+    COS_SETTINGS="$TMP/cos-cards-settings.env"
+    COS_ACCESS="$TMP/cos-cards-access.env"
+    MAAS_SETTINGS="$TMP/maas-cards-settings.env"
+    MAAS_ACCESS="$TMP/maas-cards-access.env"
+    MAAS_PARTICIPANT_CSV="$TMP/maas-cards.csv"
+    mkdir -p "$CM_STATE_DIR"
+
+    cat > "$CM_STATE_DIR/settings.env" <<'EOF'
+SUBNET_PREFIX=172.31.0
+PARTICIPANT_PREFIX=student
+PARTICIPANT_COUNT=4
+INSTRUCTOR_PASSWORD=CmAdminSecret999
+KEYCLOAK_ADMIN_PASSWORD=KcAdminSecret999
+OIDC_CLIENT_SECRET=OidcSecret999
+EOF
+    cat > "$CM_STATE_DIR/participant-access.csv" <<'EOF'
+username,password,cluster_manager_url,keycloak_url
+student01,admingroup1,https://172.31.0.220,http://172.31.0.210:8080
+student02,admingroup2,https://172.31.0.220,http://172.31.0.210:8080
+student03,admingroup3,https://172.31.0.220,http://172.31.0.210:8080
+student04,admingroup4,https://172.31.0.220,http://172.31.0.210:8080
+EOF
+    cat > "$LANDSCAPE_SETTINGS" <<'EOF'
+PROFILE=training
+FQDN=landscape.demo.internal
+ADMIN_EMAIL=instructor@landscape.internal
+ADMIN_PASSWORD=LsClassPass123
+REGISTRATION_KEY=RegKey123
+EOF
+    cat > "$COS_SETTINGS" <<'EOF'
+PROFILE=training
+SUBNET_PREFIX=172.31.1
+EOF
+    cat > "$COS_ACCESS" <<'EOF'
+PROFILE=training
+COS_IP=172.31.1.200
+GRAFANA_PASSWORD=CosAdminSecret999
+TRAINING_USER=training
+TRAINING_PASSWORD=CosViewerPass123
+PROM_REMOTE_WRITE_URL=http://172.31.1.200/cos-prometheus-0/api/v1/write
+DASHBOARD_PATH=/cos-grafana/d/nodes/nodes
+EOF
+    cat > "$MAAS_SETTINGS" <<'EOF'
+PROFILE=training
+TARGET_COUNT=2
+ADMIN_PASSWORD=MaasAdminSecret999
+EOF
+    cat > "$MAAS_ACCESS" <<'EOF'
+PROFILE=training
+MAAS_IP=172.31.2.50
+MAAS_VERSION=3.8.0
+TARGET_COUNT=2
+EOF
+
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-microcloud microcloud training\n'
+        printf 'student02 student02_training-microcloud microcloud training\n'
+        printf 'student03 student03_training-microcloud microcloud training\n'
+        printf 'student04 student04_training-microcloud microcloud training\n'
+    }
+    lab_overview_nodes() { echo "node-1|RUNNING|10.0.0.10"; }
+    get_microcloud_uplink_cidr() { echo "172.30.5.0/24"; }
+    landscape_ip() { echo "10.0.0.50"; }
+
+    tb_write_access_cards
+
+    [[ "$(stat -c %a "$TRAINING_ACCESS_DIR")" == "700" ]] || fail "Access dir must be 700"
+    [[ "$(stat -c %a "$TRAINING_CARDS_DIR")" == "700" ]] || fail "Cards dir must be 700"
+    [[ "$(stat -c %a "$TRAINING_INSTRUCTOR_SUMMARY")" == "600" ]] || fail "Instructor summary must be 600"
+    summary="$(cat "$TRAINING_INSTRUCTOR_SUMMARY")"
+    assert_contains "$summary" "CmAdminSecret999"
+    assert_contains "$summary" "CosAdminSecret999"
+    assert_contains "$summary" "MaasAdminSecret999"
+
+    for s in student01 student02 student03 student04; do
+        card="$TRAINING_CARDS_DIR/${s}.txt"
+        [[ "$(stat -c %a "$card")" == "600" ]] || fail "Card ${s} must be 600"
+        body="$(cat "$card")"
+        assert_not_contains "$body" "CmAdminSecret999"
+        assert_not_contains "$body" "KcAdminSecret999"
+        assert_not_contains "$body" "CosAdminSecret999"
+        assert_not_contains "$body" "MaasAdminSecret999"
+    done
+
+    # DR pairing + 2 MAAS slots shared across 4 students (01+02 -> lab01, 03+04 -> lab02).
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "DR Partner: student02"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "lab01 / admingroup1"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student02.txt")" "lab01 / admingroup1"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student03.txt")" "lab02 / admingroup2"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student04.txt")" "lab02 / admingroup2"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "sudo bash register-node.sh student01"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "CosViewerPass123"
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" 'lab_id: "student01"'
+    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "sudo snap start --enable opentelemetry-collector"
+
+    # Stale cards from earlier larger runs are cleaned up when regenerating for fewer labs.
+    touch "$TRAINING_CARDS_DIR/stale99.txt"
+    tb_write_access_cards
+    [[ ! -e "$TRAINING_CARDS_DIR/stale99.txt" ]] || fail "Stale access cards must be removed"
+)
+
+# 6. Prefix validation & Cluster Manager prefix mismatch protection.
+(
+    CM_SETTINGS="$TMP/cm-mismatch.env"
+    printf 'PARTICIPANT_PREFIX=group\nPARTICIPANT_COUNT=4\n' > "$CM_SETTINGS"
+    TB_USE_CM=1 TB_USE_LANDSCAPE=0 TB_USE_COS=0 TB_USE_MAAS=0 TB_PREFIX=student
+    if output="$(tb_check_prerequisites 2>&1)"; then
+        fail "Mismatched Cluster Manager prefix must be refused up front"
+    fi
+    assert_contains "$output" "already configured with prefix 'group'"
+    rm -f "$CM_SETTINGS"
+
+    if tb_collect_inputs <<< $'1badprefix\n' >/dev/null 2>&1; then
+        fail "A prefix starting with a digit must be rejected at input collection"
+    fi
+)
+
+# 7. training_bundle_install runs MAAS first, uses batch sizing even for N=1, reserves Landscape IP, and stops on cancel.
+(
+    CM_SETTINGS="$TMP/no-cm.env"
+    MAAS_SETTINGS="$TMP/no-maas.env"
+    TRAINING_INSTRUCTOR_SUMMARY="$TMP/summary.txt"
+    TRAINING_CARDS_DIR="$TMP/cards"
+    tb_lxc() { return 1; }
+    landscape_saved_profile() { echo ""; }
+    cos_saved_profile() { echo ""; }
+    maas_saved_profile() { echo ""; }
+    maas_check_kvm() { :; }
+    configure_microcloud_batch_network_mode() { echo "net" >> "$TMP/calls"; }
+    configure_microcloud_sizing() { echo "sizing $1 scope=${DEPLOYMENT_SCOPE} reserved=${BATCH_RESERVED_CPU}/${BATCH_RESERVED_MEMORY_MIB}/ips=${BATCH_RESERVED_MGMT_IPS}" >> "$TMP/calls"; }
+    validate_batch_resource_names() { :; }
+    validate_batch_existing_workspaces() { :; }
+    print_batch_capacity_plan() { echo "plan" >> "$TMP/calls"; }
+    cm_install() { echo "cm ${CM_PARTICIPANT_PREFIX}:${CM_PARTICIPANT_COUNT}:skip=${SKIP_RESOURCE_PROMPT}" >> "$TMP/calls"; }
+    landscape_install() { echo "landscape ${LANDSCAPE_PROFILE}:skip=${SKIP_RESOURCE_PROMPT}" >> "$TMP/calls"; }
+    cos_install() { echo "cos ${COS_PROFILE}:skip=${SKIP_RESOURCE_PROMPT}" >> "$TMP/calls"; }
+    maas_install() { echo "maas ${MAAS_PROFILE}:${MAAS_TARGET_COUNT}:skip=${SKIP_RESOURCE_PROMPT}" >> "$TMP/calls"; }
+    run_batch_deployments() { echo "batch ${BATCH_LAB_COUNT} reserved=${BATCH_RESERVED_CPU}/${BATCH_RESERVED_MEMORY_MIB}/ips=${BATCH_RESERVED_MGMT_IPS}" >> "$TMP/calls"; }
+    tb_write_access_cards() { echo "cards" >> "$TMP/calls"; }
+    lab_overview() { echo "overview" >> "$TMP/calls"; }
+
+    # Prefix=student, 1 lab (still uses batch sizing!), 3 nodes, 1=all services, 1 MAAS machine, y=confirm
+    : > "$TMP/calls"
+    output="$(training_bundle_install <<< $'student\n1\n3\n1\n1\ny')"
+    assert_contains "$output" "Complete training environment is ready"
+    calls="$(cat "$TMP/calls")"
+    assert_contains "$calls" "sizing 3 scope=batch reserved=18/43008/ips=1"
+    assert_contains "$calls" $'maas training:1:skip=1\ncm student:1:skip=1\nlandscape training:skip=1\ncos training:skip=1\nbatch 1 reserved=0/0/ips=0\ncards\noverview'
+
+    # Cancelling at confirmation installs nothing.
+    : > "$TMP/calls"
+    output="$(training_bundle_install <<< $'student\n2\n3\n1\n1\nn')"
+    assert_contains "$output" "Cancelled."
+    assert_not_contains "$(cat "$TMP/calls")" "maas "
+    assert_not_contains "$(cat "$TMP/calls")" "batch 2"
+)
+
+# 7. Menu 13 wiring in orchestrate.sh.
+grep -q '^[[:space:]]*echo " 13) MicroCloud Training + Shared Services' "${REPO_ROOT}/orchestrate.sh" ||
+    fail "Menu option 13 must offer MicroCloud Training + Shared Services"
+grep -A2 'action" == "13"' "${REPO_ROOT}/orchestrate.sh" | grep -q training_bundle_install ||
+    fail "Option 13 must call training_bundle_install"
+
+echo "PASS: Menu 13 training bundle, CM non-interactive/storage, capacity reservation, conflict guards, access cards and menu wiring"

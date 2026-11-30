@@ -106,7 +106,7 @@ run_main() {
     menu="$(print_main_menu)"
     assert_not_contains "$menu" "INSTRUCTOR DEMOS"
     previous=-1
-    for heading in "FULL LAB DEPLOYMENTS" "TRAINING LABS - INFRASTRUCTURE ONLY" "ENVIRONMENT MANAGEMENT" "INSTRUCTOR SERVICES"; do
+    for heading in "FULL LAB DEPLOYMENTS" "TRAINING LABS - INFRASTRUCTURE ONLY" "ENVIRONMENT MANAGEMENT" "INSTRUCTOR SERVICES" "COMPLETE TRAINING ENVIRONMENT"; do
         assert_contains "$menu" "$heading"
         before="${menu%%"$heading"*}"
         (( ${#before} > previous )) || fail "$heading must follow the previous group"
@@ -124,9 +124,12 @@ run_main() {
         assert_contains "$management" "$entry"
     done
     services="${menu#*"INSTRUCTOR SERVICES"}"
+    services="${services%%"COMPLETE TRAINING ENVIRONMENT"*}"
     for entry in "9) Cluster Manager" "10) Landscape" "11) COS Lite" "12) MAAS"; do
         assert_contains "$services" "$entry"
     done
+    complete_env="${menu#*"COMPLETE TRAINING ENVIRONMENT"}"
+    assert_contains "$complete_env" "13) MicroCloud Training + Shared Services"
 )
 
 # The menu comes back after every action and 0 leaves it.
@@ -145,9 +148,9 @@ run_main() {
 (
     mock_startup
     run_menu_action() { echo "ran action $1"; }
-    run_main $'\nabc\n13\n99\n-1\n1 2\n  8  \n08\n0'
+    run_main $'\nabc\n14\n99\n-1\n1 2\n  8  \n08\n0'
     [[ "$status" == 0 ]] || fail "Exit must succeed, got $status"
-    [[ "$(count_of "$output" "Invalid selection. Enter a number from 0 to 12.")" == 5 ]] ||
+    [[ "$(count_of "$output" "Invalid selection. Enter a number from 0 to 13.")" == 5 ]] ||
         fail "Five invalid entries expected: $output"
     [[ "$(count_of "$output" "ran action 8")" == 2 ]] || fail "'  8  ' and '08' must run option 8"
     [[ "$(count_of "$output" "FULL LAB DEPLOYMENTS")" == 3 ]] || fail "Invalid input must not repeat the menu"
@@ -236,16 +239,17 @@ run_main() {
     landscape_install() { echo "called landscape_install"; }
     cos_install() { echo "called cos_install"; }
     maas_install() { echo "called maas_install"; }
-    run_main $'7\n8\n9\n10\n11\n12\n0'
+    training_bundle_install() { echo "called training_bundle_install"; }
+    run_main $'7\n8\n9\n10\n11\n12\n13\n0'
     previous=-1
-    for name in lab_overview destroy_menu cluster_manager_menu landscape_install cos_install maas_install; do
+    for name in lab_overview destroy_menu cluster_manager_menu landscape_install cos_install maas_install training_bundle_install; do
         assert_contains "$output" "called ${name}"
         before="${output%%"called ${name}"*}"
         (( ${#before} > previous )) || fail "$name must run in menu order"
         previous=${#before}
     done
     status=0
-    output="$(run_menu_action 13 2>&1)" || status=$?
+    output="$(run_menu_action 14 2>&1)" || status=$?
     [[ "$status" == 1 ]] || fail "An unknown action must fail, got $status"
     assert_contains "$output" "Invalid selection."
 )

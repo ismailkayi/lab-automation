@@ -71,16 +71,23 @@ curl() { fail "Unexpected real HTTP call: $*"; }
     maas_validate_sizing
 )
 
-# The VM only starts when the host has memory for it plus some headroom.
+# The VM prompts on low available memory (continuing on 'y', stopping on EOF/n), and hard-fails if > physical RAM.
 (
     awk() { echo 8388608; }
+    get_host_memory_mib() { echo 32768; }
     MAAS_VM_MEMORY_GIB=12
-    if output="$(maas_check_memory 2>&1)"; then
-        fail "Too little host memory must be refused"
+    if output="$(maas_check_memory </dev/null 2>&1)"; then
+        fail "Too little host memory must be refused when not confirmed"
     fi
     assert_contains "$output" "Only 8 GiB of host memory is available"
+    maas_check_memory <<< "y" >/dev/null || fail "Explicit confirmation must allow MAAS overcommit"
+    MAAS_VM_MEMORY_GIB=40
+    if output="$(maas_check_memory <<< "y" 2>&1)"; then
+        fail "A MAAS VM larger than total physical host memory must be refused"
+    fi
+    assert_contains "$output" "exceeds total physical host memory"
     MAAS_VM_MEMORY_GIB=4
-    maas_check_memory
+    maas_check_memory </dev/null
 )
 
 # Instance and bridge: created with the owner label, or refused when someone else owns them.

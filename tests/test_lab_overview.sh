@@ -13,6 +13,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
 
 LAB_OVERVIEW_DIR="$TMP/overview"
+TRAINING_CARDS_DIR="$TMP/no-cards"
 CM_STATE_DIR="$TMP/cm"
 LANDSCAPE_SETTINGS="$TMP/landscape.env"
 COS_SETTINGS="$TMP/cos-settings.env"

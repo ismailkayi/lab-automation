@@ -153,6 +153,7 @@ STUB
 (
     export LXD_NETWORK_NAME="demo-bridge"
     export LXD_STORAGE_POOL="demo-pool"
+    check_service_resources() { :; }
     landscape_wait_agent() { :; }
     landscape_ip() { echo "10.1.1.2"; }
     landscape_lxc() {
@@ -561,6 +562,7 @@ PY
     source "$LANDSCAPE_SETTINGS"
     export LXD_NETWORK_NAME="demo-bridge"
     export LXD_STORAGE_POOL="demo-pool"
+    check_service_resources() { :; }
     landscape_wait_agent() { :; }
     landscape_ip() { echo "10.1.1.50"; }
     : > "$TMP/calls"

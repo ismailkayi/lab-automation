@@ -213,13 +213,17 @@ maas_check_kvm() {
 }
 
 maas_check_memory() {
-    local available_kib needed_kib
+    local available_kib needed_kib host_ram_mib
+    host_ram_mib="$(get_host_memory_mib 2>/dev/null || echo 0)"
+    if [[ "$host_ram_mib" =~ ^[1-9][0-9]*$ ]] && (( MAAS_VM_MEMORY_GIB * 1024 > host_ram_mib )); then
+        log_warn "MAAS VM memory (${MAAS_VM_MEMORY_GIB} GiB) exceeds total physical host memory ($(( (host_ram_mib + 1023) / 1024 )) GiB)."
+        return 1
+    fi
     available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" || return 1
     needed_kib=$(( (MAAS_VM_MEMORY_GIB + 1) * 1024 * 1024 ))
     if (( available_kib < needed_kib )); then
         log_warn "Only $((available_kib / 1024 / 1024)) GiB of host memory is available; the MAAS VM needs ${MAAS_VM_MEMORY_GIB} GiB plus 1 GiB of headroom."
-        log_warn "Free some memory or lower MAAS_VM_MEMORY_GIB, then run this menu entry again."
-        return 1
+        confirm_resource_overcommit "Continue anyway?" || return 1
     fi
 }
 

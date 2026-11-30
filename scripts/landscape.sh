@@ -246,6 +246,7 @@ landscape_ensure_instance() {
             return 1
         }
         if [[ "$kind" == "server" ]]; then
+            check_service_resources "Landscape" "$LANDSCAPE_VM_MEMORY_GIB" "$LANDSCAPE_VM_DISK_GIB" || return 1
             options=(--vm -c "limits.cpu=${LANDSCAPE_VM_CPU}" -c "limits.memory=${LANDSCAPE_VM_MEMORY_GIB}GiB" -d "root,size=${LANDSCAPE_VM_DISK_GIB}GiB")
         else
             options=(-c limits.cpu=1 -c limits.memory=512MiB -d "root,size=8GiB")

@@ -266,4 +266,45 @@ if grep -q 'Maximum CPU overcommit ratio' "$REPO_ROOT/orchestrate.sh"; then
     fail "the CPU ratio prompt must not remain"
 fi
 
+# Soft overcommit warns and succeeds when explicitly confirmed with 'y'; hard limits still refuse.
+(
+    mock_host_cpu=8
+    mock_host_memory_mib=32768
+    DEPLOYMENT_SCOPE=batch
+    scenario=microcloud
+    BATCH_LAB_COUNT=2
+    MICROCLOUD_NODE_COUNT=3
+    MICROCLOUD_NODE_CPU=6
+    MICROCLOUD_NODE_MEMORY_MB=6144
+    # 36 vCPU (4.5:1 > 4:1) and 36 GiB (~112% > 85% budget, <= 150% hard limit): refused on 'n', allowed on 'y'.
+    expect_failure "exceeds the internal 4:1 ceiling" print_batch_capacity_plan <<< "n"
+    print_batch_capacity_plan >"$TEST_LOG" <<< "y"
+    grep -Fq "Continuing with confirmed resource overcommit" "$TEST_LOG" || fail "confirmed batch overcommit must proceed"
+
+    # Hard ceiling (> 10:1 CPU or > 150% physical RAM) refuses even with 'y'.
+    MICROCLOUD_NODE_CPU=16
+    expect_failure "exceeds the hard 10:1 safety limit" print_batch_capacity_plan <<< "y"
+    MICROCLOUD_NODE_CPU=2
+    MICROCLOUD_NODE_MEMORY_MB=10240
+    expect_failure "exceeds 150% of physical RAM" print_batch_capacity_plan <<< "y"
+
+    # Tight host still offers minimum 1 vCPU / 1 GiB sizing instead of exiting immediately.
+    mock_instances="foreign-node"
+    mock_cpu=32
+    mock_memory="30GiB"
+    configure_microcloud_sizing 3 >"$TEST_LOG" 2>&1 <<< $'conservative\ny'
+    assert_equal "1 1024" "$MICROCLOUD_NODE_CPU $MICROCLOUD_NODE_MEMORY_MB" "tight host offers 1vCPU/1GiB floor"
+
+    # Shared service resource helper: warns + confirms on low MemAvailable, refuses if > physical RAM.
+    mock_instances=""
+    LXD_STORAGE_POOL=default
+    get_storage_available_gib() { echo 25; }
+    awk() { echo 4194304; }
+    expect_failure "currently available" check_service_resources "COS Lite" 12 60 <<< "n"
+    check_service_resources "COS Lite" 12 60 <<< "y" >"$TEST_LOG"
+    expect_failure "exceeds total physical host memory" check_service_resources "COS Lite" 64 60 <<< "y"
+    get_storage_available_gib() { echo 5; }
+    expect_failure "minimum 10 GiB required" check_service_resources "COS Lite" 12 60 <<< "y"
+)
+
 echo "All automatic batch sizing tests passed."

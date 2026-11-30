@@ -38,6 +38,7 @@ infrastructure-only training environment.
 - [Landscape (Demo and Training)](#landscape-demo-and-training)
 - [COS Lite (Demo and Training)](#cos-lite-demo-and-training)
 - [MAAS (Demo and Training)](#maas-demo-and-training)
+- [MicroCloud Training + Shared Services](#microcloud-training--shared-services)
 - [Lab Overview](#lab-overview)
 - [Manage Existing Labs](#manage-existing-labs)
 - [Access a Lab](#access-a-lab)
@@ -271,6 +272,9 @@ INSTRUCTOR SERVICES
  11) COS Lite (Grafana, Prometheus, Loki; demo or training)
  12) MAAS 3.8 (demo or training)
 
+COMPLETE TRAINING ENVIRONMENT
+ 13) MicroCloud Training + Shared Services (one-step setup & access cards)
+
   0) Exit
 ```
 
@@ -372,8 +376,13 @@ The orchestrator then asks for:
 - the topology, network mode, and sizing profile used by every lab.
 
 CPU sharing is managed automatically. There is no overcommit-ratio prompt.
-The internal ceiling is **4 vCPUs per host CPU thread (4:1)**, intended for
-shared, non-performance lab use rather than dedicated CPU performance.
+The recommended soft budget is **4 vCPUs per host CPU thread (4:1)** and **85%
+of physical RAM** for VM limits. When a lab or demo exceeds the soft budget
+(for example on a compact test host), the orchestrator prints an overcommit
+warning and asks `Continue anyway with overcommit? [y/N]` instead of aborting
+outright; only hard physical impossibilities (no management IPs, missing KVM,
+`< 10 GiB` free disk, or extreme overcommit `> 10:1` CPU / `> 150%` RAM) stop
+deployment unconditionally.
 
 For a base name of `student` and 12 labs, names are generated with zero-padded
 numbers:
@@ -1033,8 +1042,9 @@ remove the existing installation first with **8) Destroy Environments**.
   PXE-boots them like physical servers. This machine network exists only inside
   the VM, and its subnet is reserved so that other services never choose it.
 - The host must offer nested KVM (`/dev/kvm` with nested virtualization
-  enabled) and at least the VM memory plus 1 GiB of available memory; option 12
-  checks both before it creates the VM.
+  enabled); option 12 checks KVM before creating the VM, and warns with a
+  `Continue anyway? [y/N]` prompt if currently available host memory or disk is
+  tight.
 - MAAS, PostgreSQL and LXD are installed from the snap channels in
   `versions.env` (`MAAS_CHANNEL`, `MAAS_POSTGRESQL_CHANNEL` and
   `MAAS_LXD_CHANNEL`). The snaps are held, so they stay on their installed
@@ -1113,6 +1123,34 @@ maas admin machine release <system_id>
 State: `~/.local/state/lab-automation/maas/` (`settings.env`, `access.env`,
 `setup.log`, plus `participant-access.csv` and `participant-instructions.txt`
 in training mode).
+
+## MicroCloud Training + Shared Services
+
+Select **13) MicroCloud Training + Shared Services** to deploy a complete
+classroom environment on one host in a single unattended run:
+
+1. Collects all choices up front (~60 seconds): participant base name, number
+   of participant labs, MicroCloud nodes per lab, shared services (all four or
+   an individual subset of Cluster Manager, Landscape training, COS Lite
+   training, and MAAS training), MAAS machine count (when selected), network
+   mode and MicroCloud node sizing.
+2. Verifies prerequisites before creating any VM: rejects any selected service
+   already installed in `demo` mode, checks nested KVM when MAAS is selected,
+   and subtracts pending shared-service CPU/RAM from the host budget before
+   displaying the unified capacity plan for a single confirmation.
+3. Runs sequentially without further prompts: MAAS training → Cluster Manager
+   → Landscape training → COS Lite training → MicroCloud training batch labs
+   (`DEPLOYMENT_MODE=training`; participants still install MicroCloud).
+4. Generates owner-only (`0700`/`0600`) access artifacts under
+   `~/.local/state/lab-automation/training-access/`:
+   - `instructor-summary.txt`: all admin URLs and passwords (instructor only);
+   - `cards/<lab>.txt`: one self-contained card per participant with their own
+     node IPs, SSH command, OVN uplink values, DR partner, and logins/commands
+     for every installed shared service (never includes service admin
+     passwords).
+
+To regenerate access cards later (for example after adding another service),
+run `./scripts/training_bundle.sh --cards`.
 
 ## Lab Overview
 
@@ -1409,6 +1447,7 @@ sharing logs.
 | `scripts/maas.sh` | MAAS lifecycle (demo and training profiles) |
 | `scripts/maas_guest.sh` | MAAS, the LXD machine host, commissioning and training pools/accounts inside `lab-maas` |
 | `scripts/lab_overview.sh` | Instructor lab overview |
+| `scripts/training_bundle.sh` | One-step MicroCloud Training + Shared Services orchestrator (menu 13) and access cards |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |
 | `terraform.tfstate.d/` | Per-workspace OpenTofu state generated at runtime |

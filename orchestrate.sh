@@ -44,7 +44,10 @@ K8S_WORKER_MEMORY_GIB="4"
 DEPLOYMENT_SCOPE="single"
 BATCH_LAB_COUNT="1"
 BATCH_CPU_OVERCOMMIT_LIMIT="4"
+BATCH_CPU_HARD_LIMIT="10"
 BATCH_RAM_OVERHEAD_PERCENT="15"
+BATCH_RAM_HARD_PERCENT="150"
+HOST_MIN_FREE_DISK_GIB="10"
 BATCH_MAX_LABS="50"
 BATCH_USER_PREFIXES=()
 BATCH_WORKSPACE_NAMES=()
@@ -55,6 +58,61 @@ BATCH_CEPH_GENERAL_CIDRS=()
 log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
 log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+
+# Prompts to continue when soft lab/demo resource budgets are exceeded.
+# Defaults to 'n' on Enter or EOF so non-interactive runs stay safe unless 'y' is fed.
+confirm_resource_overcommit() {
+    local prompt="${1:-Continue anyway with resource overcommit?}" reply=""
+    [[ "${SKIP_RESOURCE_PROMPT:-0}" == "1" ]] && return 0
+    read -r -p "${prompt} [y/N]: " reply || reply=""
+    reply="${reply//[[:space:]]/}"
+    [[ "${reply,,}" == "y" || "${reply,,}" == "yes" ]]
+}
+
+# Shared pre-launch check for instructor/training service VMs (menus 9-12).
+# Enforces hard physical floors (single VM > physical RAM, or free disk < 10 GiB)
+# and warns + prompts when MemAvailable or free storage is tight.
+check_service_resources() {
+    local label="$1" vm_ram_gib="$2" vm_disk_gib="$3"
+    local host_ram_mib="0" host_ram_gib="0" avail_kib="0" avail_gib="0" free_disk_gib=""
+    local overcommit=0
+
+    host_ram_mib="$(get_host_memory_mib 2>/dev/null || echo 0)"
+    if [[ "$host_ram_mib" =~ ^[1-9][0-9]*$ ]]; then
+        host_ram_gib=$(( (host_ram_mib + 1023) / 1024 ))
+        if (( vm_ram_gib * 1024 > host_ram_mib )); then
+            log_warn "${label} VM limit (${vm_ram_gib} GiB) exceeds total physical host memory (${host_ram_gib} GiB)."
+            return 1
+        fi
+    fi
+
+    avail_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+    if [[ "$avail_kib" =~ ^[0-9]+$ ]] && (( avail_kib > 0 )); then
+        avail_gib=$(( avail_kib / 1024 / 1024 ))
+        if (( avail_kib < (vm_ram_gib + 1) * 1024 * 1024 )); then
+            log_warn "Only ${avail_gib} GiB of host memory is currently available; ${label} sets a ${vm_ram_gib} GiB VM limit."
+            overcommit=1
+        fi
+    fi
+
+    if [[ -n "${LXD_STORAGE_POOL:-}" ]]; then
+        free_disk_gib="$(get_storage_available_gib 2>/dev/null || true)"
+        if [[ "$free_disk_gib" =~ ^[0-9]+$ ]] && (( free_disk_gib > 0 )); then
+            if (( free_disk_gib < HOST_MIN_FREE_DISK_GIB )); then
+                log_warn "Storage pool '${LXD_STORAGE_POOL}' has only ${free_disk_gib} GiB free (minimum ${HOST_MIN_FREE_DISK_GIB} GiB required)."
+                return 1
+            fi
+            if (( free_disk_gib < vm_disk_gib )); then
+                log_warn "Storage pool '${LXD_STORAGE_POOL}' has ${free_disk_gib} GiB free (${label} logical disk is ${vm_disk_gib} GiB; relies on thin/sparse allocation)."
+                overcommit=1
+            fi
+        fi
+    fi
+
+    if (( overcommit )); then
+        confirm_resource_overcommit "Continue anyway?" || return 1
+    fi
+}
 
 # Product versions come from versions.env; a variable already exported in the shell wins over the
 # file. Every value is exported for the host scripts. VERSION_EXTRA_VARS hands them to Ansible as
@@ -369,17 +427,21 @@ configure_k8s_sizing() {
     host_ram_gb=$(( (ram_total_mb + 1023) / 1024 ))
 
     if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
-        if ! sizing_budget=$(get_batch_sizing_budget); then
-            exit 1
+        if sizing_budget=$(get_batch_sizing_budget); then
+            read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
+        else
+            log_warn "Soft CPU/RAM budget is already full; offering minimum Kubernetes sizing (overcommit requires confirmation)."
+            usable_cpu="$node_count"
+            usable_ram_mb=$((node_count * 1024))
         fi
-        read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
         minimum_cpu=1
         minimum_ram_gb=1
         cpu_tiers=(1 "${cpu_tiers[@]}")
         memory_tiers=(1 2 3 4 6 8 12 16 24 32 48 64 96 128)
         if (( usable_cpu < node_count || usable_ram_mb < node_count * 1024 )); then
-            log_warn "Insufficient remaining capacity for ${BATCH_LAB_COUNT} labs with ${node_count} Kubernetes nodes each."
-            exit 1
+            log_warn "Remaining soft capacity (${usable_cpu} vCPU / $((usable_ram_mb / 1024)) GiB per lab) is below ${node_count} Kubernetes nodes; offering 1 vCPU / 1 GiB minimum."
+            (( usable_cpu < node_count )) && usable_cpu="$node_count"
+            (( usable_ram_mb < node_count * 1024 )) && usable_ram_mb=$((node_count * 1024))
         fi
         balanced_cpu_budget=$(get_balanced_cpu_budget "$usable_cpu" "$node_count")
     else
@@ -557,10 +619,16 @@ configure_k8s_sizing() {
     if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
         total_cpu_selected=$((cp_count * profile_cp_cpu + worker_count * profile_worker_cpu))
         total_ram_selected_gb=$((cp_count * profile_cp_ram_gb + worker_count * profile_worker_ram_gb))
+        if (( profile_cp_ram_gb * 1024 > ram_total_mb || profile_worker_ram_gb * 1024 > ram_total_mb )); then
+            log_warn "A single Kubernetes node cannot exceed physical host memory (${host_ram_gb} GiB)."
+            exit 1
+        fi
         if (( total_cpu_selected > usable_cpu || total_ram_selected_gb * 1024 > usable_ram_mb )); then
             log_warn "Selected K8s profile requires ${total_cpu_selected} vCPU/${total_ram_selected_gb} GiB per lab; the remaining node budget is ${usable_cpu} vCPU/${usable_ram_gb} GiB per lab."
-            log_warn "Values were not resized. Choose a smaller profile or fewer labs."
-            exit 1
+            log_warn "Values were not resized. Choose a smaller profile or fewer labs, or confirm overcommit."
+            if ! confirm_resource_overcommit "Continue anyway with overcommit?"; then
+                exit 1
+            fi
         fi
     else
         read -r profile_cp_cpu profile_cp_ram_gb profile_worker_cpu profile_worker_ram_gb < <(
@@ -683,10 +751,13 @@ configure_microcloud_sizing() {
     host_ram_per_node_gb=$(( host_ram_gb / node_count ))
 
     if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
-        if ! sizing_budget=$(get_batch_sizing_budget); then
-            exit 1
+        if sizing_budget=$(get_batch_sizing_budget); then
+            read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
+        else
+            log_warn "Soft CPU/RAM budget is already full; offering minimum MicroCloud sizing (overcommit requires confirmation)."
+            usable_cpu="$node_count"
+            usable_ram_mb=$((node_count * 1024))
         fi
-        read -r usable_cpu usable_ram_mb <<< "$sizing_budget"
         balanced_cpu_budget=$(get_balanced_cpu_budget "$usable_cpu" "$node_count")
     else
         reserve_cpu=$(( cpu_total / 5 ))
@@ -699,24 +770,30 @@ configure_microcloud_sizing() {
         balanced_cpu_budget="$usable_cpu"
     fi
 
+    if (( storage_available_gib > 0 && storage_available_gib < HOST_MIN_FREE_DISK_GIB )); then
+        log_warn "Storage pool '${LXD_STORAGE_POOL}' has only ${storage_available_gib} GiB free (minimum ${HOST_MIN_FREE_DISK_GIB} GiB required)."
+        exit 1
+    fi
+
     usable_disk_gib=$(( storage_available_gib - 20 ))
     if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
         per_node_extra_disk_gib="$MICROCLOUD_LOCAL_DISK_GIB"
     fi
 
     if (( usable_cpu < node_count )); then
-        echo "Insufficient CPU for ${node_count} MicroCloud nodes per lab (${usable_cpu} vCPU available)."
-        exit 1
+        log_warn "Soft CPU budget (${usable_cpu} vCPU per lab) is below ${node_count} MicroCloud nodes; offering 1 vCPU minimum."
+        usable_cpu="$node_count"
+        balanced_cpu_budget="$node_count"
     fi
 
     if (( usable_ram_mb < node_count * 1024 )); then
-        echo "Insufficient RAM for ${node_count} MicroCloud nodes per lab (${usable_ram_mb} MiB available)."
-        exit 1
+        log_warn "Soft RAM budget (${usable_ram_mb} MiB per lab) is below ${node_count} MicroCloud nodes; offering 1 GiB minimum."
+        usable_ram_mb=$((node_count * 1024))
     fi
 
     if (( usable_disk_gib < node_count * (20 + 10 + per_node_extra_disk_gib) )); then
-        echo "Insufficient storage for the minimum ${node_count}-node MicroCloud layout (${usable_disk_gib} GB available after reserve)."
-        exit 1
+        log_warn "Free disk after reserve (${usable_disk_gib} GiB) is below the logical disk of ${node_count} nodes; relying on thin/sparse volumes."
+        usable_disk_gib=$((node_count * (30 + 20 + per_node_extra_disk_gib)))
     fi
 
     conservative_root_gib=30
@@ -864,19 +941,31 @@ configure_microcloud_sizing() {
     selected_total_memory_mb=$(( node_count * MICROCLOUD_NODE_MEMORY_MB ))
     selected_total_disk_gib=$(( node_count * (MICROCLOUD_ROOT_DISK_GIB + MICROCLOUD_CEPH_DISK_GIB + per_node_extra_disk_gib) ))
 
-    if (( selected_total_cpu > usable_cpu )); then
-        echo "Selected MicroCloud profile requires ${selected_total_cpu} vCPU per lab, but only ${usable_cpu} vCPU remain in the sizing budget."
+    if (( MICROCLOUD_NODE_MEMORY_MB > ram_total_mb )); then
+        log_warn "A single MicroCloud node (${selected_memory_gb} GiB) cannot exceed physical host memory (${host_ram_gb} GiB)."
         exit 1
+    fi
+
+    local sizing_overcommit=0
+    if (( selected_total_cpu > usable_cpu )); then
+        log_warn "Selected MicroCloud profile requires ${selected_total_cpu} vCPU per lab, but only ${usable_cpu} vCPU remain in the sizing budget."
+        sizing_overcommit=1
     fi
 
     if (( selected_total_memory_mb > usable_ram_mb )); then
-        echo "Selected MicroCloud profile requires ${selected_total_memory_mb} MiB RAM per lab, but only ${usable_ram_mb} MiB remain in the sizing budget."
-        exit 1
+        log_warn "Selected MicroCloud profile requires ${selected_total_memory_mb} MiB RAM per lab, but only ${usable_ram_mb} MiB remain in the sizing budget."
+        sizing_overcommit=1
     fi
 
-    if (( selected_total_disk_gib > usable_disk_gib )); then
-        echo "Selected MicroCloud profile requires ${selected_total_disk_gib} GB storage, but only ${usable_disk_gib} GB are available after host reserve."
-        exit 1
+    if (( selected_total_disk_gib > storage_available_gib )); then
+        log_warn "Selected MicroCloud profile requests ${selected_total_disk_gib} GB logical storage (${storage_available_gib} GB physically free; relies on thin/sparse allocation)."
+        sizing_overcommit=1
+    fi
+
+    if (( sizing_overcommit )); then
+        if ! confirm_resource_overcommit "Continue anyway with overcommit?"; then
+            exit 1
+        fi
     fi
 
     print_section "Selected MicroCloud Sizing"
@@ -1445,6 +1534,8 @@ get_batch_capacity() {
         log_warn "Could not interpret existing LXD resource commitments." >&2
         return 1
     fi
+    existing_cpu=$((existing_cpu + ${BATCH_RESERVED_CPU:-0}))
+    existing_memory_mib=$((existing_memory_mib + ${BATCH_RESERVED_MEMORY_MIB:-0}))
 
     cpu_ceiling=$((host_cpu * BATCH_CPU_OVERCOMMIT_LIMIT))
     memory_budget_mib=$((host_memory_mib * 100 / (100 + BATCH_RAM_OVERHEAD_PERCENT)))
@@ -1552,21 +1643,47 @@ print_batch_capacity_plan() {
         fi
     fi
 
+    local batch_overcommit=0
+    local hard_cpu_ceiling=$((host_cpu * BATCH_CPU_HARD_LIMIT))
+    local hard_memory_mib=$((host_memory_mib * BATCH_RAM_HARD_PERCENT / 100))
+
+    if (( storage_available_gib > 0 && storage_available_gib < HOST_MIN_FREE_DISK_GIB )); then
+        log_warn "Storage pool '${LXD_STORAGE_POOL}' has only ${storage_available_gib} GiB free (minimum ${HOST_MIN_FREE_DISK_GIB} GiB required)."
+        return 1
+    fi
+
+    if (( after_cpu > hard_cpu_ceiling )); then
+        log_warn "Batch CPU commitment (${after_cpu} vCPU) exceeds the hard ${BATCH_CPU_HARD_LIMIT}:1 safety limit (${hard_cpu_ceiling} vCPU). Reduce labs, services or node vCPUs."
+        return 1
+    fi
+
+    if (( after_memory_mib > hard_memory_mib )); then
+        log_warn "Batch RAM commitment ($(( (after_memory_mib + 1023) / 1024 )) GiB) exceeds ${BATCH_RAM_HARD_PERCENT}% of physical RAM ($(( (hard_memory_mib + 1023) / 1024 )) GiB). Reduce labs, services or node RAM."
+        return 1
+    fi
+
     if (( after_cpu > cpu_ceiling )); then
         log_warn "Batch CPU commitment (${after_cpu} vCPU) exceeds the internal ${BATCH_CPU_OVERCOMMIT_LIMIT}:1 ceiling (${cpu_ceiling} vCPU)."
-        return 1
+        batch_overcommit=1
     fi
 
     if (( after_memory_mib > memory_budget_mib )); then
         log_warn "Batch RAM commitment ($(( (after_memory_mib + 1023) / 1024 )) GiB) exceeds the host VM budget ($(( (memory_budget_mib + 1023) / 1024 )) GiB)."
-        return 1
+        batch_overcommit=1
     fi
 
     management_capacity=$(get_management_network_capacity)
-    current_instances=$(count_management_network_instances)
+    current_instances=$(( $(count_management_network_instances) + ${BATCH_RESERVED_MGMT_IPS:-0} ))
     if (( management_capacity > 0 && current_instances + requested_vms > management_capacity )); then
         log_warn "The management subnet has approximately ${management_capacity} usable addresses, but existing and requested instances total $((current_instances + requested_vms))."
         return 1
+    fi
+
+    if (( batch_overcommit )); then
+        log_warn "Proceeding with overcommit can cause swap/OOM if all VMs peak simultaneously."
+        confirm_resource_overcommit "Continue anyway with overcommit?" || return 1
+        log_info "Continuing with confirmed resource overcommit."
+        return 0
     fi
 
     log_success "Batch CPU, RAM, and management network admission checks passed."
@@ -3384,7 +3501,7 @@ destroy_menu() {
     done
 }
 
-MAIN_MENU_LAST_OPTION=12
+MAIN_MENU_LAST_OPTION=13
 
 print_banner() {
     echo -e "${CYAN}==========================================================${NC}"
@@ -3456,6 +3573,8 @@ print_main_menu() {
     echo " 10) Landscape ${LANDSCAPE_RELEASE} (demo or training)"
     echo " 11) COS Lite (Grafana, Prometheus, Loki; demo or training)"
     echo " 12) MAAS ${MAAS_CHANNEL%%/*} (demo or training)"
+    print_section "COMPLETE TRAINING ENVIRONMENT"
+    echo " 13) MicroCloud Training + Shared Services (one-step setup & access cards)"
     echo ""
     echo "  0) Exit"
     echo ""
@@ -3506,6 +3625,11 @@ fi
 
 if [[ "$action" == "12" ]]; then
     maas_install
+    exit $?
+fi
+
+if [[ "$action" == "13" ]]; then
+    training_bundle_install
     exit $?
 fi
 
@@ -4063,6 +4187,7 @@ source "${SCRIPT_DIR}/scripts/landscape.sh"
 source "${SCRIPT_DIR}/scripts/cos.sh"
 source "${SCRIPT_DIR}/scripts/maas.sh"
 source "${SCRIPT_DIR}/scripts/lab_overview.sh"
+source "${SCRIPT_DIR}/scripts/training_bundle.sh"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
