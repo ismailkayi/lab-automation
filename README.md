@@ -14,6 +14,14 @@ The project supports:
 Each product is available as either a complete, automated deployment or an
 infrastructure-only training environment.
 
+For instructor demonstrations and shared classroom environments, the project
+also deploys:
+
+- **MicroCloud Cluster Manager** (with Keycloak OIDC accounts)
+- **Landscape**, **COS Lite**, and **MAAS** (each in `demo` or `training` mode)
+- **One-step classroom setup (menu 13)** combining MicroCloud training labs,
+  shared services, and per-participant access cards
+
 > [!IMPORTANT]
 > This project is intended for labs, demonstrations, learning, and functional
 > testing. It is not a production deployment or high-availability solution.
@@ -278,10 +286,13 @@ COMPLETE TRAINING ENVIRONMENT
   0) Exit
 ```
 
-Options 1-6 create the participant labs. The instructor services (9-12) run in
-separate VMs on the lab host, are installed by the instructor and are removed
-with **8) Destroy Environments**; **7) Lab overview** lists them in a separate
-section from the participant labs. The version numbers in the menu come from
+Options 1-6 create the participant labs. Options 9-12 run shared services in
+separate VMs on the lab host (`demo` mode for instructor walkthroughs or
+`training` mode for optional participant labs) and are removed with
+**8) Destroy Environments**. Option **13** deploys participant MicroCloud
+training labs together with selected shared services in one unattended run and
+writes per-participant access cards; **7) Lab overview** lists services and
+participant labs in separate sections. The version numbers in the menu come from
 `versions.env`.
 
 Type a number and press Enter. When an action finishes, or is cancelled, its
@@ -1189,6 +1200,10 @@ The lab rows (excluding instructor services) are also written to a CSV:
 ~/.local/state/lab-automation/lab-overview/all-labs.csv
 ```
 
+When per-participant access cards have been generated (by menu 13 or
+`./scripts/training_bundle.sh --cards`), the **Export** section also prints
+their directory (`~/.local/state/lab-automation/training-access/cards`).
+
 The overview is also shown at the end of every MicroCloud deployment.
 
 ## Manage Existing Labs
@@ -1226,8 +1241,8 @@ To permanently remove a lab:
 1. run `./orchestrate.sh`;
 2. select **Destroy Environments**;
 3. select the workspace from the numbered list (the list also contains the
-   Cluster Manager service and the Landscape, COS Lite and MAAS demos when they
-   are installed), or `0` to go back to the main menu;
+   Cluster Manager service and any installed Landscape, COS Lite or MAAS `demo`
+   or `training` environments), or `0` to go back to the main menu;
 4. type `yes` exactly when prompted.
 
 ![Destroy confirmation](docs/images/confirm-destroy.png)
