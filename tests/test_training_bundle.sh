@@ -179,8 +179,17 @@ EOF
         printf 'student04 student04_training-microcloud microcloud training\n'
     }
     lab_overview_nodes() { echo "node-1|RUNNING|10.0.0.10"; }
-    get_microcloud_uplink_cidr() { echo "172.30.5.0/24"; }
+    get_microcloud_uplink_cidr() {
+        case "$1" in
+            student01_*) echo "172.30.1.0/24" ;;
+            student02_*) echo "172.30.2.0/24" ;;
+            student03_*) echo "172.30.3.0/24" ;;
+            student04_*) echo "172.30.4.0/24" ;;
+        esac
+    }
     landscape_ip() { echo "10.0.0.50"; }
+    TB_HOST_USER="labadmin"
+    TB_HOST_ADDRESS="203.0.113.10"
 
     tb_write_access_cards
 
@@ -191,6 +200,7 @@ EOF
     assert_contains "$summary" "CmAdminSecret999"
     assert_contains "$summary" "CosAdminSecret999"
     assert_contains "$summary" "MaasAdminSecret999"
+    assert_contains "$summary" "sshuttle -r labadmin@203.0.113.10 10.0.0.0/24 172.30.1.0/24 172.30.2.0/24 172.30.3.0/24 172.30.4.0/24 172.31.0.0/24 172.31.1.0/24 172.31.2.0/24"
 
     for s in student01 student02 student03 student04; do
         card="$TRAINING_CARDS_DIR/${s}.txt"
@@ -202,20 +212,48 @@ EOF
         assert_not_contains "$body" "MaasAdminSecret999"
     done
 
-    # DR pairing + 2 MAAS slots shared across 4 students (01+02 -> lab01, 03+04 -> lab02).
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "DR Partner: student02"
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "lab01 / admingroup1"
+    # DR pairing + SSH tunnel CIDRs (own + partner uplink + mgmt + shared services) + MAAS slots.
+    card1="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    assert_contains "$card1" "DR Partner: student02"
+    assert_contains "$card1" 'sshuttle -r labadmin@203.0.113.10 --ssh-cmd "ssh -i ~/.ssh/id_rsa_lab" 10.0.0.0/24 172.30.1.0/24 172.30.2.0/24 172.31.0.0/24 172.31.1.0/24 172.31.2.0/24'
+    assert_contains "$card1" "ssh -i ~/.ssh/id_rsa_lab -D 1080 -N labadmin@203.0.113.10"
+    assert_not_contains "$card1" "172.30.3.0/24"
+    assert_contains "$card1" "lab01 / admingroup1"
     assert_contains "$(cat "$TRAINING_CARDS_DIR/student02.txt")" "lab01 / admingroup1"
     assert_contains "$(cat "$TRAINING_CARDS_DIR/student03.txt")" "lab02 / admingroup2"
     assert_contains "$(cat "$TRAINING_CARDS_DIR/student04.txt")" "lab02 / admingroup2"
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "sudo bash register-node.sh student01"
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "CosViewerPass123"
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" 'lab_id: "student01"'
-    assert_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "sudo snap start --enable opentelemetry-collector"
+    assert_contains "$card1" "sudo bash register-node.sh student01"
+    assert_contains "$card1" "CosViewerPass123"
+    assert_contains "$card1" 'lab_id: "student01"'
+    assert_contains "$card1" "sudo snap start --enable opentelemetry-collector"
+
+    # Optional --pro-tokens / TB_PRO_TOKENS_FILE injects one personal token per student without leaking others.
+    printf '# Classroom Ubuntu Pro tokens\nProTokenAlpha001\nProTokenBravo002\nProTokenCharl003\nProTokenDelta004\n' > "$TMP/pro-tokens.txt"
+    chmod 600 "$TMP/pro-tokens.txt"
+    TB_PRO_TOKENS_FILE="$TMP/pro-tokens.txt" tb_write_access_cards
+    card1="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    card2="$(cat "$TRAINING_CARDS_DIR/student02.txt")"
+    assert_contains "$card1" "sudo pro attach ProTokenAlpha001"
+    assert_not_contains "$card1" "ProTokenBravo002"
+    assert_contains "$card2" "sudo pro attach ProTokenBravo002"
+    assert_not_contains "$card2" "ProTokenAlpha001"
+    assert_contains "$(cat "$TRAINING_INSTRUCTOR_SUMMARY")" "student01: ProTokenAlpha001"
+
+    # Too few tokens or invalid characters must fail cleanly.
+    printf 'ProTokenOnlyOne1\n' > "$TMP/too-few.txt"
+    chmod 600 "$TMP/too-few.txt"
+    if TB_PRO_TOKENS_FILE="$TMP/too-few.txt" tb_write_access_cards >/dev/null 2>&1; then
+        fail "Too few Ubuntu Pro tokens must fail"
+    fi
+    printf 'bad token with spaces\n' > "$TMP/bad-tokens.txt"
+    chmod 600 "$TMP/bad-tokens.txt"
+    if tb_validate_pro_tokens_file "$TMP/bad-tokens.txt" 1 >/dev/null 2>&1; then
+        fail "Invalid Ubuntu Pro token characters must fail"
+    fi
 
     # Stale cards from earlier larger runs are cleaned up when regenerating for fewer labs.
     touch "$TRAINING_CARDS_DIR/stale99.txt"
-    tb_write_access_cards
+    TB_PRO_TOKENS_FILE="" tb_write_access_cards
     [[ ! -e "$TRAINING_CARDS_DIR/stale99.txt" ]] || fail "Stale access cards must be removed"
 )
 

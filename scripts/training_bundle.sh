@@ -148,6 +148,98 @@ tb_collect_inputs() {
             done
         fi
     fi
+
+    if stdin_is_tty && [[ -z "${TB_PRO_TOKENS_FILE+set}" ]]; then
+        while true; do
+            read -r -p "Ubuntu Pro tokens file (optional, 1 token per line, Enter to skip): " reply || reply=""
+            reply="${reply#"${reply%%[![:space:]]*}"}"
+            reply="${reply%"${reply##*[![:space:]]}"}"
+            if [[ -z "$reply" ]]; then
+                TB_PRO_TOKENS_FILE=""
+                break
+            fi
+            reply="${reply/#\~/$HOME}"
+            if tb_validate_pro_tokens_file "$reply" "$TB_LAB_COUNT"; then
+                TB_PRO_TOKENS_FILE="$reply"
+                break
+            fi
+        done
+    fi
+}
+
+# Loads and validates an Ubuntu Pro token list (one alphanumeric token per line; # comments allowed).
+tb_load_pro_tokens() {
+    local file="$1"
+    local -n out_tokens="$2"
+    local line="" lineno=0 perm=""
+
+    out_tokens=()
+    if [[ ! -f "$file" || ! -r "$file" ]]; then
+        log_warn "Cannot read Ubuntu Pro tokens file: ${file}"
+        return 1
+    fi
+    perm="$(stat -c %a "$file" 2>/dev/null || true)"
+    if [[ -n "$perm" && "$perm" != "600" && "$perm" != "400" ]]; then
+        log_warn "Ubuntu Pro tokens file ${file} has mode ${perm}; recommend 'chmod 600 ${file}'."
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineno=$((lineno + 1))
+        line="${line//$'\r'/}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        if [[ ! "$line" =~ ^[A-Za-z0-9_-]{8,128}$ ]]; then
+            log_warn "${file}:${lineno}: invalid Ubuntu Pro token format (expected 8-128 letters, digits, '_' or '-')."
+            return 1
+        fi
+        out_tokens+=("$line")
+    done < "$file"
+}
+
+tb_validate_pro_tokens_file() {
+    local file="$1" required_count="${2:-1}"
+    local -a parsed_tokens=()
+    tb_load_pro_tokens "$file" parsed_tokens || return 1
+    if (( ${#parsed_tokens[@]} < required_count )); then
+        log_warn "Ubuntu Pro tokens file ${file} has ${#parsed_tokens[@]} token(s), but ${required_count} lab(s) were requested."
+        return 1
+    fi
+}
+
+tb_detect_host_address() {
+    local addr="${TB_HOST_ADDRESS:-}"
+    if [[ -n "$addr" ]]; then
+        echo "$addr"
+        return 0
+    fi
+    addr="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}')" || addr=""
+    if [[ -z "$addr" ]]; then
+        addr="$(hostname -I 2>/dev/null | awk '{print $1}')" || addr=""
+    fi
+    echo "${addr:-<LAB_HOST_IP>}"
+}
+
+tb_detect_mgmt_cidr() {
+    local first_node_ip="${1:-}" raw_addr=""
+    if [[ -n "${LXD_NETWORK_NAME:-}" ]]; then
+        raw_addr="$(tb_lxc network get "local:${LXD_NETWORK_NAME}" ipv4.address 2>/dev/null || true)"
+        if [[ "$raw_addr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+            python3 -c 'import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$raw_addr" 2>/dev/null && return 0
+        fi
+    fi
+    if [[ "$first_node_ip" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+        echo "${BASH_REMATCH[1]}.0/24"
+    fi
+}
+
+tb_append_unique_cidr() {
+    local -n cidr_list="$1"
+    local candidate="${2:-}" existing=""
+    [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || return 0
+    for existing in "${cidr_list[@]}"; do
+        [[ "$existing" == "$candidate" ]] && return 0
+    done
+    cidr_list+=("$candidate")
 }
 
 # Refuses to start if any selected service is already installed in demo mode,
@@ -188,6 +280,9 @@ tb_check_prerequisites() {
         if ! tb_lxc info "local:${MAAS_VM}" >/dev/null 2>&1; then
             maas_check_kvm || return 1
         fi
+    fi
+    if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]]; then
+        tb_validate_pro_tokens_file "$TB_PRO_TOKENS_FILE" "${TB_LAB_COUNT:-1}" || return 1
     fi
 }
 
@@ -244,15 +339,22 @@ tb_selected_services_label() {
 # Generates instructor-summary.txt and one card per MicroCloud training lab under cards/.
 tb_write_access_cards() {
     local labs=() entry="" lab="" workspace="" scenario="" mode=""
-    local mc_labs=() mc_workspaces=() i=0 partner="" card=""
-    local nodes=() node_line="" node="" status="" ip=""
-    local uplink="" gateway="" range="" routes=""
-    local cm_url="" kc_url="" cm_inst_pw="" cm_kc_pw=""
+    local mc_labs=() mc_workspaces=() i=0 partner="" partner_ws="" partner_uplink="" card=""
+    local nodes=() node_line="" node="" status="" ip="" first_ip=""
+    local uplink="" gateway="" range="" routes="" mgmt_cidr=""
+    local host_user="${TB_HOST_USER:-${USER:-$(id -un)}}" host_addr=""
+    local cm_subnet="" cm_url="" kc_url="" cm_inst_pw="" cm_kc_pw=""
     local ls_profile="" ls_ip="" ls_email="" ls_pw=""
-    local cos_profile="" cos_ip="" cos_admin_pw="" cos_viewer="" cos_viewer_pw="" cos_dash="" cos_rw=""
-    local maas_profile="" maas_ip="" maas_admin_pw="" maas_count=0 maas_url=""
+    local cos_profile="" cos_subnet="" cos_ip="" cos_admin_pw="" cos_viewer="" cos_viewer_pw="" cos_dash="" cos_rw=""
+    local maas_profile="" maas_subnet="" maas_ip="" maas_admin_pw="" maas_count=0 maas_url=""
     local cm_user="" cm_pw="" slot_idx=0 slot="" maas_user="" maas_pw="" maas_pool="" maas_machine=""
-    declare -A partners=()
+    local pro_token=""
+    local -a pro_tokens=() card_cidrs=() all_cidrs=()
+    declare -A partners=() lab_to_ws=()
+
+    if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]]; then
+        tb_load_pro_tokens "$TB_PRO_TOKENS_FILE" pro_tokens || return 1
+    fi
 
     umask 077
     mkdir -p "$TRAINING_ACCESS_DIR" "$TRAINING_CARDS_DIR" || return 1
@@ -265,8 +367,15 @@ tb_write_access_cards() {
         if [[ "$scenario" == "microcloud" && "$mode" == "training" ]]; then
             mc_labs+=("$lab")
             mc_workspaces+=("$workspace")
+            lab_to_ws["$lab"]="$workspace"
         fi
     done
+
+    if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]] && (( ${#pro_tokens[@]} < ${#mc_labs[@]} )); then
+        log_warn "Ubuntu Pro tokens file ${TB_PRO_TOKENS_FILE} has ${#pro_tokens[@]} token(s), but ${#mc_labs[@]} MicroCloud training lab(s) exist."
+        return 1
+    fi
+
     for i in "${!mc_labs[@]}"; do
         if (( i % 2 == 0 )); then
             partners["${mc_labs[$i]}"]="${mc_labs[$((i + 1))]:-instructor}"
@@ -275,11 +384,13 @@ tb_write_access_cards() {
         fi
     done
 
+    host_addr="$(tb_detect_host_address)"
+
     if [[ -f "${CM_STATE_DIR}/settings.env" ]]; then
-        read -r cm_url kc_url cm_inst_pw cm_kc_pw < <(
+        read -r cm_subnet cm_url kc_url cm_inst_pw cm_kc_pw < <(
             # shellcheck source=/dev/null
             source "${CM_STATE_DIR}/settings.env"
-            printf '%s %s %s %s\n' "https://${SUBNET_PREFIX}.220" "http://${SUBNET_PREFIX}.210:8080/admin/" \
+            printf '%s %s %s %s %s\n' "$SUBNET_PREFIX" "https://${SUBNET_PREFIX}.220" "http://${SUBNET_PREFIX}.210:8080/admin/" \
                 "$INSTRUCTOR_PASSWORD" "$KEYCLOAK_ADMIN_PASSWORD"
         )
     fi
@@ -303,6 +414,7 @@ tb_write_access_cards() {
                 "${TRAINING_USER:-training}" "${TRAINING_PASSWORD:-}" "$DASHBOARD_PATH" \
                 "${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
         )
+        [[ "$cos_ip" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] && cos_subnet="${BASH_REMATCH[1]}"
     fi
 
     maas_profile="$(maas_saved_profile 2>/dev/null || true)"
@@ -315,7 +427,24 @@ tb_write_access_cards() {
             printf '%s %s %s\n' "$MAAS_IP" "$ADMIN_PASSWORD" "${TARGET_COUNT:-$MAAS_TARGET_COUNT}"
         )
         maas_url="http://${maas_ip}:${MAAS_WEB_PORT}/MAAS"
+        [[ "$maas_ip" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] && maas_subnet="${BASH_REMATCH[1]}"
     fi
+
+    # Collect host-wide CIDRs for instructor summary tunnel reference.
+    if (( ${#mc_labs[@]} > 0 )); then
+        mapfile -t nodes < <(lab_overview_nodes "${mc_workspaces[0]//_/-}-")
+        if (( ${#nodes[@]} > 0 )); then
+            IFS='|' read -r _ _ first_ip <<< "${nodes[0]}"
+        fi
+    fi
+    mgmt_cidr="$(tb_detect_mgmt_cidr "$first_ip")"
+    tb_append_unique_cidr all_cidrs "$mgmt_cidr"
+    for workspace in "${mc_workspaces[@]}"; do
+        tb_append_unique_cidr all_cidrs "$(get_microcloud_uplink_cidr "$workspace" 2>/dev/null || true)"
+    done
+    [[ -n "$cm_subnet" ]] && tb_append_unique_cidr all_cidrs "${cm_subnet}.0/24"
+    [[ -n "$cos_subnet" ]] && tb_append_unique_cidr all_cidrs "${cos_subnet}.0/24"
+    [[ -n "$maas_subnet" ]] && tb_append_unique_cidr all_cidrs "${maas_subnet}.0/24"
 
     # Write instructor-only summary (all admin credentials).
     {
@@ -324,6 +453,9 @@ tb_write_access_cards() {
         echo ""
         echo "Participant labs: ${#mc_labs[@]}"
         echo "Access cards dir: ${TRAINING_CARDS_DIR}"
+        if (( ${#all_cidrs[@]} > 0 )); then
+            echo "SSH tunnel (all): sshuttle -r ${host_user}@${host_addr} ${all_cidrs[*]}"
+        fi
         echo ""
         if [[ -n "$cm_url" ]]; then
             echo "[Cluster Manager]"
@@ -355,6 +487,13 @@ tb_write_access_cards() {
             echo "  CSV:        ${MAAS_PARTICIPANT_CSV}"
             echo ""
         fi
+        if (( ${#pro_tokens[@]} > 0 && ${#mc_labs[@]} > 0 )); then
+            echo "[Ubuntu Pro Token Assignments (from ${TB_PRO_TOKENS_FILE})]"
+            for i in "${!mc_labs[@]}"; do
+                echo "  ${mc_labs[$i]}: ${pro_tokens[$i]}"
+            done
+            echo ""
+        fi
     } > "$TRAINING_INSTRUCTOR_SUMMARY"
     chmod 600 "$TRAINING_INSTRUCTOR_SUMMARY"
 
@@ -365,12 +504,33 @@ tb_write_access_cards() {
         partner="${partners[$lab]:-instructor}"
         card="${TRAINING_CARDS_DIR}/${lab}.txt"
         mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+        first_ip=""
+        if (( ${#nodes[@]} > 0 )); then
+            IFS='|' read -r _ _ first_ip <<< "${nodes[0]}"
+        fi
         uplink="$(get_microcloud_uplink_cidr "$workspace" 2>/dev/null || true)"
         gateway="" range="" routes=""
         if [[ "$uplink" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
             gateway="$(microcloud_uplink_gateway "$uplink")"
             range="$(microcloud_uplink_ovn_range "$uplink")"
             routes="$(microcloud_uplink_forward_routes "$uplink")"
+        fi
+
+        card_cidrs=()
+        tb_append_unique_cidr card_cidrs "$(tb_detect_mgmt_cidr "$first_ip")"
+        tb_append_unique_cidr card_cidrs "$uplink"
+        partner_ws="${lab_to_ws[$partner]:-}"
+        if [[ -n "$partner_ws" ]]; then
+            partner_uplink="$(get_microcloud_uplink_cidr "$partner_ws" 2>/dev/null || true)"
+            tb_append_unique_cidr card_cidrs "$partner_uplink"
+        fi
+        [[ -n "$cm_subnet" ]] && tb_append_unique_cidr card_cidrs "${cm_subnet}.0/24"
+        [[ -n "$cos_subnet" ]] && tb_append_unique_cidr card_cidrs "${cos_subnet}.0/24"
+        [[ -n "$maas_subnet" ]] && tb_append_unique_cidr card_cidrs "${maas_subnet}.0/24"
+
+        pro_token=""
+        if (( ${#pro_tokens[@]} > i )); then
+            pro_token="${pro_tokens[$i]}"
         fi
 
         {
@@ -384,6 +544,14 @@ tb_write_access_cards() {
                 printf '  %-14s %-10s %s\n' "$node" "$status" "$ip"
             done
             echo "  SSH: ssh -i ~/.ssh/id_rsa_lab ubuntu@<NODE_IP>"
+            if (( ${#card_cidrs[@]} > 0 )); then
+                echo ""
+                echo "[Browser Access from Your Laptop (SSH Tunnel)]"
+                echo "  Linux / macOS (sshuttle):"
+                echo "    sshuttle -r ${host_user}@${host_addr} --ssh-cmd \"ssh -i ~/.ssh/id_rsa_lab\" ${card_cidrs[*]}"
+                echo "  Windows / SOCKS5 proxy (localhost:1080):"
+                echo "    ssh -i ~/.ssh/id_rsa_lab -D 1080 -N ${host_user}@${host_addr}"
+            fi
             if [[ -n "$gateway" ]]; then
                 echo ""
                 echo "[OVN Uplink (microcloud init)]"
@@ -391,6 +559,13 @@ tb_write_access_cards() {
                 echo "  Address range:      ${range}"
                 echo "  DNS:                ${MICROCLOUD_UPLINK_DNS}"
                 echo "  UPLINK ipv4.routes: ${routes}"
+            fi
+            if [[ -n "$pro_token" ]]; then
+                echo ""
+                echo "[Ubuntu Pro (Lab 1 Task 5)]"
+                echo "  Personal token:   ${pro_token}"
+                echo "  Attach each node: sudo pro attach ${pro_token}"
+                echo "  Wrap-Up cleanup:  sudo pro detach   (run on every node before end of training)"
             fi
 
             if [[ -n "$cm_url" ]]; then
@@ -579,15 +754,53 @@ training_bundle_install() {
     log_success "Complete training environment is ready."
 }
 
+tb_cli_main() {
+    local cards_only=0
+    while (( $# > 0 )); do
+        case "$1" in
+            --cards)
+                cards_only=1
+                shift
+                ;;
+            --pro-tokens)
+                [[ -n "${2:-}" ]] || { log_warn "--pro-tokens requires a file path."; return 1; }
+                TB_PRO_TOKENS_FILE="$2"
+                shift 2
+                ;;
+            --host-address)
+                [[ -n "${2:-}" ]] || { log_warn "--host-address requires an IP or hostname."; return 1; }
+                TB_HOST_ADDRESS="$2"
+                shift 2
+                ;;
+            -h | --help)
+                cat <<'EOF'
+Usage:
+  ./scripts/training_bundle.sh [--pro-tokens FILE] [--host-address HOST]
+      Run the interactive one-step MicroCloud Training + Shared Services setup.
+  ./scripts/training_bundle.sh --cards [--pro-tokens FILE] [--host-address HOST]
+      Regenerate participant access cards and instructor summary from current state.
+EOF
+                return 0
+                ;;
+            *)
+                log_warn "Unknown argument: $1"
+                return 1
+                ;;
+        esac
+    done
+
+    if (( cards_only == 1 )); then
+        tb_write_access_cards || return 1
+        log_success "Participant access cards written to ${TRAINING_CARDS_DIR}"
+    else
+        training_bundle_install
+    fi
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     cd "$SCRIPT_DIR" || exit 1
     # shellcheck source=../orchestrate.sh
     source "${SCRIPT_DIR}/orchestrate.sh"
-    if [[ "${1:-}" == "--cards" ]]; then
-        tb_write_access_cards
-        log_success "Participant access cards written to ${TRAINING_CARDS_DIR}"
-    else
-        training_bundle_install
-    fi
+    tb_cli_main "$@"
 fi

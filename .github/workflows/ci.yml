@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main, staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint, OpenTofu & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_wrapper: false
+
+      - name: Ensure test dependencies
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q shellcheck jq python3-yaml
+          else
+            python3 -c "import yaml" 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          fi
+
+      - name: Bash syntax check
+        run: bash -n orchestrate.sh prep_host.sh scripts/*.sh tests/test_*.sh
+
+      - name: ShellCheck
+        run: |
+          shellcheck -x -S error orchestrate.sh prep_host.sh tests/test_*.sh
+          shellcheck -x -S warning scripts/*.sh
+
+      - name: YAML syntax check (Ansible playbooks & workflows)
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          for path in sorted(glob.glob("playbooks/*.yml") + glob.glob(".github/workflows/*.yml")):
+              with open(path, encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print(f"YAML OK: {path}")
+          PY
+
+      - name: OpenTofu format & validate
+        run: |
+          tofu fmt -check main.tf
+          tofu init -backend=false -input=false
+          tofu validate
+
+      - name: Run unit & integration test suites
+        run: |
+          for suite in tests/test_*.sh; do
+            echo "=== Running ${suite} ==="
+            bash "$suite"
+          done

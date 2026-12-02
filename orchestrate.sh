@@ -2193,6 +2193,63 @@ get_microcloud_node_count_from_state() {
     echo "$node_count"
 }
 
+LAB_PRO_DETACH_PY='
+import json, shutil, subprocess, sys
+if shutil.which("pro") is None:
+    print("no-pro")
+    sys.exit(0)
+try:
+    p = subprocess.run(["pro", "api", "u.pro.status.is_attached.v1"], capture_output=True, text=True, timeout=15)
+except subprocess.TimeoutExpired:
+    print("timeout")
+    sys.exit(1)
+if p.returncode != 0:
+    print("no-pro")
+    sys.exit(0)
+try:
+    attached = bool(json.loads(p.stdout)["data"]["attributes"]["is_attached"])
+except Exception:
+    print("no-pro")
+    sys.exit(0)
+if not attached:
+    print("not attached")
+    sys.exit(0)
+try:
+    d = subprocess.run(["pro", "detach", "--assume-yes"], capture_output=True, text=True, timeout=25)
+except subprocess.TimeoutExpired:
+    print("timeout")
+    sys.exit(1)
+print("detached" if d.returncode == 0 else "detach-failed")
+sys.exit(0 if d.returncode == 0 else 1)
+'
+
+# Best-effort Ubuntu Pro detach across running VMs of a workspace before teardown or rebuild,
+# preventing destroyed training/demo nodes from holding onto Ubuntu Pro token seats.
+detach_ubuntu_pro_from_workspace() {
+    local env_name="$1"
+    local lxd_prefix="${env_name//_/-}-"
+    local inst="" status="" result=""
+
+    command -v lxc >/dev/null 2>&1 || return 0
+    while IFS=, read -r inst status; do
+        [[ -n "$inst" && "$status" == "RUNNING" ]] || continue
+        result="$(lxc exec "local:${inst}" -- python3 -c "$LAB_PRO_DETACH_PY" 2>/dev/null | cat)" || true
+        case "$result" in
+            detached)
+                log_info "Ubuntu Pro detached from ${inst}."
+                ;;
+            "not attached" | "no-pro" | "")
+                ;;
+            detach-failed)
+                log_warn "Could not detach Ubuntu Pro from ${inst}; check https://ubuntu.com/pro/dashboard."
+                ;;
+            timeout)
+                log_warn "Timed out detaching Ubuntu Pro on ${inst}; if it was attached, check https://ubuntu.com/pro/dashboard."
+                ;;
+        esac
+    done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+}
+
 destroy_environment() {
     local env_name="$1"
     local env_prefix="$2"
@@ -2265,6 +2322,8 @@ destroy_environment() {
             -var="microcloud_ceph_general_cidr=${env_ceph_general_cidr}"
         )
     fi
+
+    detach_ubuntu_pro_from_workspace "$env_name"
 
     tofu destroy "${destroy_args[@]}"
 
@@ -3348,22 +3407,61 @@ run_batch_deployments() {
     log_success "All ${BATCH_LAB_COUNT} labs deployed successfully."
 }
 
+destroy_workspace_by_name() {
+    local selected_env="$1"
+    local env_prefix="" env_scenario="" env_deployment_mode=""
+    local current_k8s_cp_count=3 current_k8s_worker_count=1 current_microcloud_node_count=3
+
+    if ! read -r env_prefix env_scenario env_deployment_mode < <(parse_workspace_metadata "$selected_env"); then
+        log_warn "Workspace name is not recognized as a managed lab: ${selected_env}"
+        return 1
+    fi
+
+    if [[ "$env_scenario" == "k8s-snap" ]]; then
+        read -r current_k8s_cp_count current_k8s_worker_count < <(get_k8s_topology_from_state "$selected_env")
+    fi
+
+    if [[ "$env_scenario" == "k8s-juju" ]]; then
+        read -r current_k8s_cp_count current_k8s_worker_count < <(get_k8s_juju_topology_from_state "$selected_env")
+    fi
+
+    if [[ "$env_scenario" == "microcloud" ]]; then
+        current_microcloud_node_count=$(get_microcloud_node_count_from_state "$selected_env")
+        if (( current_microcloud_node_count < 3 )); then
+            current_microcloud_node_count=3
+        fi
+    fi
+
+    log_warn "Destroying environment: ${selected_env}..."
+    destroy_environment \
+        "$selected_env" "$env_prefix" "$env_scenario" \
+        "$current_k8s_cp_count" "$current_k8s_worker_count" \
+        "$env_deployment_mode" "$current_microcloud_node_count" || return 1
+
+    if [[ "$env_scenario" == "microcloud" && "$env_deployment_mode" == "training" && -n "${TRAINING_CARDS_DIR:-}" ]]; then
+        rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt"
+    fi
+
+    log_success "Environment ${selected_env} successfully destroyed and cleaned up!"
+}
+
 destroy_menu() {
-    local envs=() i="" env_idx="" selected_env="" destroy_confirm=""
+    local ws_envs=() envs=() matched_ws=() i="" ws="" ws_prefix="" match_prefix=""
+    local env_idx="" selected_env="" destroy_confirm=""
     local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found="" landscape_profile="" cos_profile="" maas_profile=""
-    local env_prefix="" env_scenario="" env_deployment_mode="" current_microcloud_node_count=3
 
     # The list is shown again after every destroy; 0 returns to the main menu.
     while true; do
         # Get active workspaces (ignoring default)
-        mapfile -t envs < <(
+        mapfile -t ws_envs < <(
             tofu workspace list \
                 | sed 's/^\*\s*//' \
                 | sed 's/^\s*//' \
                 | awk 'NF' \
                 | grep -v '^default$'
         )
-    
+        envs=("${ws_envs[@]}")
+
         cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found=""
         if cm_installed; then
             envs+=("Cluster Manager (${CM_VM} + ${CM_NETWORK})")
@@ -3403,15 +3501,95 @@ destroy_menu() {
         for i in "${!envs[@]}"; do
             echo "$((i+1))) ${envs[$i]}"
         done
+        if (( ${#ws_envs[@]} > 0 )); then
+            echo "p) Destroy labs matching a prefix (e.g., student)"
+        fi
+        echo "a) Destroy ALL active environments & access cards"
         echo "0) Back to the main menu"
         echo ""
-    
+
         echo ""
         read -r -p "Select the environment number to destroy: " env_idx || { echo ""; return 0; }
-    
+        env_idx="${env_idx//[[:space:]]/}"
+
         if [[ "$env_idx" == "0" || -z "$env_idx" ]]; then
             echo "Cancelled."
             return 0
+        fi
+
+        if [[ "${env_idx,,}" == "p" || "${env_idx,,}" == "prefix" ]] && (( ${#ws_envs[@]} > 0 )); then
+            read -r -p "Enter lab prefix to match (e.g., student, or press Enter to cancel): " match_prefix || match_prefix=""
+            match_prefix="${match_prefix//[[:space:]]/}"
+            if [[ -z "$match_prefix" ]]; then
+                echo "Cancelled."
+                continue
+            fi
+            if [[ ! "$match_prefix" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+                echo "Invalid prefix. Use lowercase letters, digits and hyphens."
+                continue
+            fi
+            matched_ws=()
+            for ws in "${ws_envs[@]}"; do
+                if read -r ws_prefix _ _ < <(parse_workspace_metadata "$ws" 2>/dev/null); then
+                    if [[ "$ws_prefix" == "${match_prefix}"* ]]; then
+                        matched_ws+=("$ws")
+                    fi
+                fi
+            done
+            if (( ${#matched_ws[@]} == 0 )); then
+                log_warn "No active lab environments match prefix '${match_prefix}'."
+                continue
+            fi
+            log_warn "Matched ${#matched_ws[@]} lab environment(s) for prefix '${match_prefix}':"
+            for ws in "${matched_ws[@]}"; do
+                echo "  - ${ws}"
+            done
+            echo ""
+            read -r -p "Type 'yes' to destroy these ${#matched_ws[@]} lab environment(s): " destroy_confirm || destroy_confirm=""
+            if [[ "$destroy_confirm" != "yes" ]]; then
+                echo "Cancelled."
+                continue
+            fi
+            for ws in "${matched_ws[@]}"; do
+                destroy_workspace_by_name "$ws" || return 1
+            done
+            continue
+        fi
+
+        if [[ "${env_idx,,}" == "a" || "${env_idx,,}" == "all" ]]; then
+            log_warn "This permanently destroys ALL ${#envs[@]} active environment(s) on this host:"
+            for ws in "${envs[@]}"; do
+                echo "  - ${ws}"
+            done
+            if [[ -n "${TRAINING_ACCESS_DIR:-}" && -d "$TRAINING_ACCESS_DIR" ]]; then
+                echo "  - Saved training access cards (${TRAINING_ACCESS_DIR})"
+            fi
+            echo ""
+            read -r -p "Type 'yes' to destroy ALL ${#envs[@]} active environment(s): " destroy_confirm || destroy_confirm=""
+            if [[ "$destroy_confirm" != "yes" ]]; then
+                echo "Cancelled."
+                continue
+            fi
+            for ws in "${ws_envs[@]}"; do
+                destroy_workspace_by_name "$ws" || return 1
+            done
+            if (( maas_index > 0 )); then
+                maas_destroy || return 1
+            fi
+            if (( cos_index > 0 )); then
+                cos_destroy || return 1
+            fi
+            if (( landscape_index > 0 )); then
+                landscape_destroy || return 1
+            fi
+            if (( cm_index > 0 )); then
+                cm_remove || return 1
+            fi
+            if [[ -n "${TRAINING_ACCESS_DIR:-}" && "$TRAINING_ACCESS_DIR" == *"/lab-automation/"* ]]; then
+                rm -rf -- "$TRAINING_ACCESS_DIR"
+            fi
+            log_success "All active environments and saved training access cards removed."
+            continue
         fi
 
         if ! [[ "$env_idx" =~ ^[0-9]+$ ]] || (( env_idx < 1 || env_idx > ${#envs[@]} )); then
@@ -3462,9 +3640,8 @@ destroy_menu() {
             maas_destroy || return 1
             continue
         fi
-        current_microcloud_node_count=3
 
-        if ! read -r env_prefix env_scenario env_deployment_mode < <(parse_workspace_metadata "$selected_env"); then
+        if ! parse_workspace_metadata "$selected_env" >/dev/null; then
             log_warn "Workspace name is not recognized as a managed lab: ${selected_env}"
             return 1
         fi
@@ -3478,31 +3655,7 @@ destroy_menu() {
             continue
         fi
 
-        if [[ "$env_scenario" == "k8s-snap" ]]; then
-            read -r current_k8s_cp_count current_k8s_worker_count < <(get_k8s_topology_from_state "$selected_env")
-        else
-            current_k8s_cp_count=3
-            current_k8s_worker_count=1
-        fi
-
-        if [[ "$env_scenario" == "k8s-juju" ]]; then
-            read -r current_k8s_cp_count current_k8s_worker_count < <(get_k8s_juju_topology_from_state "$selected_env")
-        fi
-
-        if [[ "$env_scenario" == "microcloud" ]]; then
-            current_microcloud_node_count=$(get_microcloud_node_count_from_state "$selected_env")
-            if (( current_microcloud_node_count < 3 )); then
-                current_microcloud_node_count=3
-            fi
-        fi
-
-        log_warn "Destroying environment: ${selected_env}..."
-        destroy_environment \
-            "$selected_env" "$env_prefix" "$env_scenario" \
-            "$current_k8s_cp_count" "$current_k8s_worker_count" \
-            "$env_deployment_mode" "$current_microcloud_node_count"
-    
-        log_success "Environment ${selected_env} successfully destroyed and cleaned up!"
+        destroy_workspace_by_name "$selected_env" || return 1
     done
 }
 
@@ -4139,8 +4292,39 @@ fi
 
 }
 
+print_cli_usage() {
+    cat <<'EOF'
+Usage:
+  ./orchestrate.sh                          Start the interactive lab deployment menu
+  ./orchestrate.sh --preflight              Run read-only host, firewall and allowlist checks
+  ./orchestrate.sh --preflight --skip-network
+                                            Run host/LXD/KVM checks without network probes
+  ./scripts/training_bundle.sh --cards [--pro-tokens FILE] [--host-address HOST]
+                                            Regenerate participant access cards & SSH tunnel hints
+EOF
+}
+
 main() {
     local rc=0 last_rc=0
+
+    if (( $# > 0 )); then
+        case "$1" in
+            --preflight | --check)
+                shift
+                run_preflight "$@"
+                exit $?
+                ;;
+            -h | --help)
+                print_cli_usage
+                exit 0
+                ;;
+            *)
+                log_warn "Unknown argument: $1"
+                print_cli_usage
+                exit 1
+                ;;
+        esac
+    fi
 
     if (( EUID == 0 )); then
         log_warn "Do not run orchestrate.sh as root or with sudo."
@@ -4193,6 +4377,7 @@ source "${SCRIPT_DIR}/scripts/cos.sh"
 source "${SCRIPT_DIR}/scripts/maas.sh"
 source "${SCRIPT_DIR}/scripts/lab_overview.sh"
 source "${SCRIPT_DIR}/scripts/training_bundle.sh"
+source "${SCRIPT_DIR}/scripts/preflight.sh"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"

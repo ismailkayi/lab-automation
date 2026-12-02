@@ -238,9 +238,18 @@ Alternatively, sign out and sign in again.
 > when run as root so that SSH keys, OpenTofu state, and inventory files remain
 > owned by the regular lab user.
 
-### 3. Verify host access
+### 3. Verify host access and preflight readiness
 
-These commands should complete without `sudo`:
+Run the read-only preflight check to verify KVM/nested virtualization, LXD
+defaults, host CPU/RAM/disk, Docker/UFW bridge-forwarding rules, and outbound
+network allowlist reachability before deploying labs:
+
+```bash
+./orchestrate.sh --preflight
+```
+
+Use `./orchestrate.sh --preflight --skip-network` for offline/host-only checks.
+You can also verify individual tools manually without `sudo`:
 
 ```bash
 lxc info
@@ -1159,14 +1168,21 @@ classroom environment on one host in a single unattended run:
    (`DEPLOYMENT_MODE=training`; participants still install MicroCloud).
 4. Generates owner-only (`0700`/`0600`) access artifacts under
    `~/.local/state/lab-automation/training-access/`:
-   - `instructor-summary.txt`: all admin URLs and passwords (instructor only);
+   - `instructor-summary.txt`: all admin URLs, passwords, host-wide `sshuttle`
+     command, and (when supplied) Ubuntu Pro token assignments;
    - `cards/<lab>.txt`: one self-contained card per participant with their own
-     node IPs, SSH command, OVN uplink values, DR partner, and logins/commands
-     for every installed shared service (never includes service admin
-     passwords).
+     node IPs, SSH command, ready-to-run `sshuttle` (Linux/macOS) and `ssh -D`
+     SOCKS5 (Windows/any OS) tunnel commands, OVN uplink values, DR partner,
+     personal Ubuntu Pro token (when supplied), and logins/commands for every
+     installed shared service (never includes service admin passwords).
 
-To regenerate access cards later (for example after adding another service),
-run `./scripts/training_bundle.sh --cards`.
+To regenerate access cards later (for example after adding another service,
+setting a public host IP, or embedding Ubuntu Pro tokens from a private
+1-token-per-line file), run:
+
+```bash
+./scripts/training_bundle.sh --cards [--pro-tokens ~/pro-tokens.txt] [--host-address <HOST_IP>]
+```
 
 ## Lab Overview
 
@@ -1236,16 +1252,26 @@ All data stored in the lab is permanently deleted.
 
 ### Destroy
 
-To permanently remove a lab:
+To permanently remove one lab, a batch prefix, or the entire classroom:
 
 1. run `./orchestrate.sh`;
 2. select **Destroy Environments**;
-3. select the workspace from the numbered list (the list also contains the
-   Cluster Manager service and any installed Landscape, COS Lite or MAAS `demo`
-   or `training` environments), or `0` to go back to the main menu;
+3. choose one of:
+   - a numbered item to remove a single lab workspace or service (Cluster
+     Manager, or any installed Landscape, COS Lite or MAAS `demo` or `training`
+     environment);
+   - `p` to destroy all lab workspaces matching a prefix (for example
+     `student`);
+   - `a` to destroy **all** active lab workspaces, installed shared/demo
+     services, and saved training access cards in one step;
+   - `0` to go back to the main menu;
 4. type `yes` exactly when prompted.
 
 ![Destroy confirmation](docs/images/confirm-destroy.png)
+
+Before destroying or rebuilding a lab workspace, the orchestrator performs a
+best-effort Ubuntu Pro detach (`pro detach --assume-yes`) across running lab VMs
+so forgotten attachments do not keep consuming Ubuntu Pro token seats.
 
 After a destroy, the list is shown again with the remaining environments, so
 several of them can be removed in one visit. Any answer other than `yes`
@@ -1468,6 +1494,8 @@ sharing logs.
 | `scripts/maas_guest.sh` | MAAS, the LXD machine host, commissioning and training pools/accounts inside `lab-maas` |
 | `scripts/lab_overview.sh` | Instructor lab overview |
 | `scripts/training_bundle.sh` | One-step MicroCloud Training + Shared Services orchestrator (menu 13) and access cards |
+| `scripts/preflight.sh` | Read-only host, KVM, firewall and allowlist preflight check (`./orchestrate.sh --preflight`) |
+| `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |
 | `terraform.tfstate.d/` | Per-workspace OpenTofu state generated at runtime |

@@ -326,5 +326,62 @@ destroy_fixture() {
     assert_contains "$output" "successfully destroyed"
     assert_contains "$output" "No active lab environments"
 )
+# Prefix destroy ('p') removes only matching workspaces and their access cards; 'a' destroys everything.
+(
+    destroy_fixture
+    TRAINING_ACCESS_DIR="$TMP/lab-automation/training-access"
+    TRAINING_CARDS_DIR="$TRAINING_ACCESS_DIR/cards"
+    mkdir -p "$TRAINING_CARDS_DIR"
+    touch "$TRAINING_CARDS_DIR/student01.txt" "$TRAINING_CARDS_DIR/student02.txt" "$TRAINING_CARDS_DIR/other.txt" \
+        "$TRAINING_ACCESS_DIR/instructor-summary.txt"
+    printf '  default\n  student01_training-microcloud\n  student02_training-microcloud\n  other_training-microcloud\n' > "$TMP/workspaces"
+    get_microcloud_node_count_from_state() { echo 3; }
+    destroy_environment() {
+        echo "destroyed $1" >> "$TMP/calls"
+        grep -vx "  $1" "$TMP/workspaces" > "$TMP/workspaces.next"
+        mv "$TMP/workspaces.next" "$TMP/workspaces"
+    }
+    output="$(destroy_menu <<< $'p\nnope\np\nstudent\nyes\n0' 2>&1)" || fail "Prefix destroy must succeed"
+    assert_contains "$output" "No active lab environments match prefix 'nope'."
+    assert_contains "$output" "Matched 2 lab environment(s) for prefix 'student':"
+    [[ "$(cat "$TMP/calls")" == $'destroyed student01_training-microcloud\ndestroyed student02_training-microcloud' ]] ||
+        fail "Only matching prefix workspaces may be destroyed: $(cat "$TMP/calls")"
+    [[ ! -e "$TRAINING_CARDS_DIR/student01.txt" && ! -e "$TRAINING_CARDS_DIR/student02.txt" ]] ||
+        fail "Access cards for destroyed training labs must be removed"
+    [[ -e "$TRAINING_CARDS_DIR/other.txt" && -e "$TMP/cos-installed" ]] ||
+        fail "Unmatched labs and shared services must remain intact"
+
+    # Now destroy ALL ('a') removes remaining workspaces, services and training-access dir.
+    : > "$TMP/calls"
+    output="$(destroy_menu <<< $'a\nyes' 2>&1)" || fail "Destroy ALL must succeed"
+    assert_contains "$output" "All active environments and saved training access cards removed."
+    [[ "$(cat "$TMP/calls")" == $'destroyed other_training-microcloud\nmaas destroyed\ncos destroyed' ]] ||
+        fail "Destroy ALL must remove remaining labs and all active services: $(cat "$TMP/calls")"
+    [[ ! -d "$TRAINING_ACCESS_DIR" ]] || fail "Destroy ALL must remove training-access directory"
+)
+# detach_ubuntu_pro_from_workspace detaches running attached nodes, skips stopped/unattached, and warns on failure.
+(
+    lxc() {
+        if [[ "$1" == "list" ]]; then
+            printf 'student01-training-microcloud-node-1,RUNNING\nstudent01-training-microcloud-node-2,STOPPED\nstudent01-training-microcloud-node-3,RUNNING\nstudent01-training-microcloud-node-4,RUNNING\n'
+            return 0
+        fi
+        if [[ "$1" == "exec" ]]; then
+            case "$2" in
+                *node-1) echo "detached" ;;
+                *node-3) echo "not attached" ;;
+                *node-4) echo "detach-failed"; return 1 ;;
+            esac
+            return 0
+        fi
+        fail "Unexpected lxc call: $*"
+    }
+    output="$(detach_ubuntu_pro_from_workspace "student01_training-microcloud" 2>&1)" ||
+        fail "detach_ubuntu_pro_from_workspace must be best-effort and not abort destroy"
+    assert_contains "$output" "Ubuntu Pro detached from student01-training-microcloud-node-1."
+    assert_contains "$output" "Could not detach Ubuntu Pro from student01-training-microcloud-node-4"
+    [[ "$output" != *"node-2"* && "$output" != *"node-3"* ]] ||
+        fail "Stopped and unattached nodes must stay quiet: $output"
+)
 
 echo "PASS: quiet startup, menu loop, interactive pause, input handling, failure status, action isolation, menu wiring and destroy loop"
