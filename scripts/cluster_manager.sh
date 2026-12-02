@@ -14,6 +14,7 @@ cm_lxc() { lxc --project default "$@" </dev/null; }
 # host routes or LXD networks. 172.30.0.0/16 is used by MicroCloud uplinks.
 # Extra arguments are CIDRs that must be avoided as well, for subnets that are
 # chosen together but not created yet.
+# shellcheck disable=SC2120
 cm_pick_subnet_prefix() {
     local routes networks
     routes="$(ip -j -4 route show table all)" || return 1

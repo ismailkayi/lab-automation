@@ -17,6 +17,12 @@ assert_contains() {
 source "${REPO_DIR}/orchestrate.sh"
 
 setup_happy_preflight() {
+    mkdir -p "$TMP/bin"
+    for stub in lxc tofu ansible-playbook jq; do
+        printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/${stub}"
+        chmod +x "$TMP/bin/${stub}"
+    done
+    export PATH="$TMP/bin:$PATH"
     PREFLIGHT_EUID=1000
     SSH_KEY_PATH="$TMP/id_rsa_lab"
     printf 'priv\n' > "$SSH_KEY_PATH"
