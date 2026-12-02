@@ -31,17 +31,29 @@ PREFLIGHT_OPTIONAL_ENDPOINTS=(
 
 preflight_pass() {
     PREFLIGHT_PASS_COUNT=$((PREFLIGHT_PASS_COUNT + 1))
-    printf '  %b[PASS]%b %-32s %s\n' "${GREEN:-}" "${NC:-}" "$1" "$2"
+    if ui_tty; then
+        printf '  %b│%b    %b[PASS]%b %-30s %s\n' "$CYAN" "$NC" "$BOLD_GREEN" "$NC" "$1" "$2"
+    else
+        printf '  │    [PASS] %-30s %s\n' "$1" "$2"
+    fi
 }
 
 preflight_warn() {
     PREFLIGHT_WARN_COUNT=$((PREFLIGHT_WARN_COUNT + 1))
-    printf '  %b[WARN]%b %-32s %s\n' "${YELLOW:-}" "${NC:-}" "$1" "$2"
+    if ui_tty; then
+        printf '  %b│%b    %b[WARN]%b %-30s %s\n' "$CYAN" "$NC" "$YELLOW" "$NC" "$1" "$2"
+    else
+        printf '  │    [WARN] %-30s %s\n' "$1" "$2"
+    fi
 }
 
 preflight_fail() {
     PREFLIGHT_FAIL_COUNT=$((PREFLIGHT_FAIL_COUNT + 1))
-    printf '  %b[FAIL]%b %-32s %s\n' "${RED:-}" "${NC:-}" "$1" "$2"
+    if ui_tty; then
+        printf '  %b│%b    %b[FAIL]%b %-30s %s\n' "$CYAN" "$NC" "$RED" "$NC" "$1" "$2"
+    else
+        printf '  │    [FAIL] %-30s %s\n' "$1" "$2"
+    fi
 }
 
 # Prints HTTP status code (e.g. 200, 301, 404) or 000 when TLS/TCP fails.
@@ -105,6 +117,8 @@ run_preflight() {
     PREFLIGHT_FAIL_COUNT=0
 
     print_section "Lab Host Preflight Check"
+    ui_card_open "Host, KVM & LXD Readiness" "local checks"
+    ui_card_sub "Execution & CLI Tools"
 
     # 1. Execution user & required tools
     if (( effective_euid == 0 )); then
@@ -129,6 +143,9 @@ run_preflight() {
     else
         preflight_warn "Lab SSH keypair" "Not created yet (${SSH_KEY_PATH:-$HOME/.ssh/id_rsa_lab}; generated automatically on first run)"
     fi
+
+    ui_card_blank
+    ui_card_sub "Hardware & Nested Virtualization"
 
     # 2. KVM & nested virtualization
     if [[ -e "$PREFLIGHT_KVM_DEV" ]]; then
@@ -155,7 +172,8 @@ run_preflight() {
         preflight_warn "Nested virtualization" "Could not read nested KVM parameter under /sys/module"
     fi
 
-    # 3. LXD daemon, defaults & host resources
+    ui_card_blank
+    ui_card_sub "LXD Daemon & Host Capacity"
     if command -v lxc >/dev/null 2>&1 && lxc info >/dev/null 2>&1; then
         IFS='|' read -r net_name pool_name nat_val < <(preflight_detect_lxd_summary)
         if [[ -n "$net_name" && -n "$pool_name" ]]; then
@@ -189,6 +207,9 @@ run_preflight() {
         preflight_fail "LXD daemon & defaults" "Cannot talk to LXD (run ./prep_host.sh or 'newgrp lxd')"
     fi
 
+    ui_card_blank
+    ui_card_sub "Bridge Forwarding & Firewall"
+
     # 4. Forwarding & host firewall / Docker bridge checks
     if [[ -r "$PREFLIGHT_IP_FORWARD_FILE" ]]; then
         ip_fwd="$(tr -d '[:space:]' < "$PREFLIGHT_IP_FORWARD_FILE")"
@@ -216,6 +237,7 @@ run_preflight() {
             preflight_warn "Bridge forwarding policy" "$entry"
         done
     fi
+    ui_card_close
 
     # 5. Outbound network allowlist checks
     if (( skip_network == 1 )); then
@@ -223,8 +245,10 @@ run_preflight() {
         echo "  Network reachability probes skipped (--skip-network)."
     elif command -v curl >/dev/null 2>&1; then
         print_section "Outbound Allowlist Check"
+        ui_card_open "Endpoint Reachability" "core & optional"
         tmpdir="$(mktemp -d)"
         local -a all_specs=()
+        local printed_optional_hdr=0
         for entry in "${PREFLIGHT_CORE_ENDPOINTS[@]}"; do
             all_specs+=("core|${entry}")
         done
@@ -240,8 +264,14 @@ run_preflight() {
         done
         wait
 
+        ui_card_sub "Core Endpoints (Ubuntu, LXD, Snap Store)"
         for idx in "${!all_specs[@]}"; do
             IFS='|' read -r tier host _ label <<< "${all_specs[$idx]}"
+            if [[ "$tier" == "optional" ]] && (( printed_optional_hdr == 0 )); then
+                ui_card_blank
+                ui_card_sub "Optional Endpoints (Ubuntu Pro, Charmhub, Shared Services)"
+                printed_optional_hdr=1
+            fi
             read -r code scheme < "${tmpdir}/${idx}" 2>/dev/null || { code="000"; scheme="https"; }
             if [[ "$code" =~ ^[1-4][0-9][0-9]$ ]]; then
                 preflight_pass "$host" "${label} (${scheme^^} ${code})"
@@ -252,6 +282,7 @@ run_preflight() {
             fi
         done
         rm -rf -- "$tmpdir"
+        ui_card_close
     fi
 
     print_section "Preflight Summary"
@@ -271,7 +302,7 @@ run_preflight() {
     return 0
 }
 
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" && -z "${LAB_ORCHESTRATOR_SOURCED:-}" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     cd "$SCRIPT_DIR" || exit 1
     # shellcheck source=/dev/null

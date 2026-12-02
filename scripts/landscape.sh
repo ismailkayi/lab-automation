@@ -66,7 +66,7 @@ landscape_read_profile() {
     if [[ -f "$LANDSCAPE_SETTINGS" ]]; then
         saved="$(landscape_saved_profile)" || return 1
         if [[ -n "${LANDSCAPE_PROFILE:-}" && "$LANDSCAPE_PROFILE" != "$saved" ]]; then
-            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${LANDSCAPE_PROFILE}'."
+            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${LANDSCAPE_PROFILE}'."
             return 1
         fi
         LANDSCAPE_PROFILE="$saved"
@@ -154,11 +154,11 @@ landscape_owned() {
     if [[ -n "$expected" ]]; then
         [[ "$owner" == "$expected" ]] && return 0
         if [[ "$owner" == "landscape-demo" && "$expected" == "landscape-training" ]]; then
-            log_warn "${name} belongs to the Landscape demo profile; destroy it from menu 8 before installing the training profile."
+            log_warn "${name} belongs to the Landscape demo profile; destroy it from menu 13 before installing the training profile."
             return 1
         fi
         if [[ "$owner" == "landscape-training" && "$expected" == "landscape-demo" ]]; then
-            log_warn "${name} belongs to the Landscape training profile; destroy it from menu 8 before installing the demo profile."
+            log_warn "${name} belongs to the Landscape training profile; destroy it from menu 13 before installing the demo profile."
             return 1
         fi
         log_warn "${name} is not owned by this Landscape ${PROFILE:-demo}; refusing to change it."
@@ -189,7 +189,7 @@ landscape_prepare_settings() {
     if [[ -f "$LANDSCAPE_SETTINGS" ]]; then
         saved="$(landscape_saved_profile)" || return 1
         if [[ -n "${LANDSCAPE_PROFILE:-}" && "$LANDSCAPE_PROFILE" != "$saved" ]]; then
-            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${LANDSCAPE_PROFILE}'."
+            log_warn "Landscape is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${LANDSCAPE_PROFILE}'."
             return 1
         fi
         return 0
@@ -432,7 +432,7 @@ landscape_install() {
     fi
     (( rc == 0 )) || return 1
     if [[ "$already_configured" == "true" ]]; then
-        log_info "Using saved Landscape profile: ${LANDSCAPE_PROFILE} (destroy from menu 8 to switch profiles)."
+        log_info "Using saved Landscape profile: ${LANDSCAPE_PROFILE} (destroy from menu 13 to switch profiles)."
     fi
     landscape_prepare_settings || return 1
     # shellcheck source=/dev/null
@@ -449,15 +449,18 @@ landscape_install() {
         landscape_write_training_files "$ip" || return 1
         log_success "Landscape ${LANDSCAPE_RELEASE} training server is ready."
         print_section "Landscape training"
-        print_kv "URL" "https://${ip}/ (accept the self-signed certificate)"
-        print_kv "Login" "${ADMIN_EMAIL} / ${ADMIN_PASSWORD} (shared classroom portal)"
-        print_kv "Server IP" "$ip"
-        print_kv "Client approval" "automatic (with registration key)"
-        print_kv "Demo clients" "0 (participants register their own nodes)"
-        print_kv "Register script" "$LANDSCAPE_REGISTER_SCRIPT"
-        print_kv "Server CA" "$LANDSCAPE_CA_FILE"
-        print_kv "Participant guide" "$LANDSCAPE_PARTICIPANT_GUIDE"
-        print_kv "Access" "Use the IP URL above; no browser hosts entry is needed. Remote browsers need the lab VPN/tunnel."
+        ui_card_open "Landscape ${LANDSCAPE_RELEASE}" "training · RUNNING"
+        ui_card_kv "URL" "https://${ip}/"
+        ui_card_kv "Certificate" "self-signed (accept in browser)"
+        ui_card_kv "Login" "${ADMIN_EMAIL} / ${ADMIN_PASSWORD}"
+        ui_card_kv "Server IP" "$ip"
+        ui_card_kv "Client approval" "automatic (with registration key)"
+        ui_card_kv "Demo clients" "0 (participants register their own nodes)"
+        ui_card_kv "Register script" "$LANDSCAPE_REGISTER_SCRIPT"
+        ui_card_kv "Server CA" "$LANDSCAPE_CA_FILE"
+        ui_card_kv "Participant guide" "$LANDSCAPE_PARTICIPANT_GUIDE"
+        ui_card_kv "Access" "IP URL directly; remote browsers need VPN/tunnel"
+        ui_card_close
         return 0
     fi
     landscape_read_pro_token
@@ -481,19 +484,22 @@ landscape_install() {
     done
     log_success "Landscape ${LANDSCAPE_RELEASE} demo is ready."
     print_section "Landscape demo"
-    print_kv "URL" "https://${ip}/ (accept the private demo's self-signed certificate)"
-    print_kv "Login" "${ADMIN_EMAIL} / ${ADMIN_PASSWORD}"
-    print_kv "Server IP" "$ip"
-    print_kv "Access" "Use the IP URL above; no hosts entry is needed. Remote browsers need the lab VPN/tunnel."
-    print_kv "Registered clients" "${clients[*]}"
+    ui_card_open "Landscape ${LANDSCAPE_RELEASE}" "demo · RUNNING"
+    ui_card_kv "URL" "https://${ip}/"
+    ui_card_kv "Certificate" "self-signed (accept in browser)"
+    ui_card_kv "Login" "${ADMIN_EMAIL} / ${ADMIN_PASSWORD}"
+    ui_card_kv "Server IP" "$ip"
+    ui_card_kv "Access" "IP URL directly; remote browsers need VPN/tunnel"
+    ui_card_kv "Registered clients" "${clients[*]}"
     for client in "${clients[@]}"; do
         pro="$(landscape_pro "$client" 2>/dev/null)" || pro="status unknown"
         [[ "$pro" == "not attached" ]] && missing_pro=1
-        print_kv "Pro ${client}" "$pro"
+        ui_card_kv "Pro ${client}" "$pro"
     done
     if [[ -z "${LANDSCAPE_PRO_TOKEN:-}" ]] && (( missing_pro )); then
-        print_kv "Ubuntu Pro" "no token entered; unattached clients may lack inventory and management actions. Rerun menu 10 to add one."
+        ui_card_kv "Ubuntu Pro" "no token entered; rerun menu 10 to attach clients"
     fi
+    ui_card_close
 }
 
 landscape_destroy() {

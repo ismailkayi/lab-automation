@@ -196,9 +196,11 @@ ensure_user() {
         -s realm="$REALM" -s userId="$user_id" -s groupId="$group_id" -n
 }
 ensure_user instructor "$INSTRUCTOR_PASSWORD"
-for number in $(seq 1 "$PARTICIPANT_COUNT"); do
-    ensure_user "$(printf '%s%02d' "$PARTICIPANT_PREFIX" "$number")" "admingroup${number}"
-done
+if (( PARTICIPANT_COUNT > 0 )); then
+    for number in $(seq 1 "$PARTICIPANT_COUNT"); do
+        ensure_user "$(printf '%s%02d' "$PARTICIPANT_PREFIX" "$number")" "admingroup${number}"
+    done
+fi
 
 step "Bootstrapping Juju"
 mkdir -p /root/.local/share

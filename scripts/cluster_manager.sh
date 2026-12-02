@@ -48,20 +48,96 @@ cm_random_password() {
     python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(24)))'
 }
 
+cm_saved_profile() {
+    [[ -f "$CM_SETTINGS" ]] || return 0
+    (
+        # shellcheck source=/dev/null
+        source "$CM_SETTINGS"
+        if [[ -n "${PROFILE:-}" ]]; then
+            echo "$PROFILE"
+        elif (( ${PARTICIPANT_COUNT:-0} == 0 )); then
+            echo "demo"
+        else
+            echo "training"
+        fi
+    )
+}
+
+# Chooses Demo vs Training profile on first install unless CM_PROFILE or CM_PARTICIPANT_* was set.
+# Returns 2 on cancel.
+cm_read_profile() {
+    local reply=""
+    if [[ -f "$CM_SETTINGS" ]]; then
+        CM_PROFILE="$(cm_saved_profile)"
+        return 0
+    fi
+    if [[ -n "${CM_PARTICIPANT_PREFIX:-}" || -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
+        CM_PROFILE="${CM_PROFILE:-training}"
+        return 0
+    fi
+    if [[ -n "${CM_PROFILE:-}" ]]; then
+        case "$CM_PROFILE" in
+            demo | training) return 0 ;;
+            *)
+                log_warn "CM_PROFILE must be 'demo' or 'training' (got '${CM_PROFILE}')."
+                return 1
+                ;;
+        esac
+    fi
+
+    print_section "Cluster Manager Profile"
+    echo "  1) Demo (instructor-only login; no student accounts)"
+    echo "  2) Training (creates participant accounts student01..NN)"
+    echo "  0) Cancel"
+    echo ""
+    while true; do
+        if ! read -r -p "Select profile [2]: " reply; then
+            CM_PROFILE="training"
+            return 0
+        fi
+        reply="${reply//[[:space:]]/}"
+        case "$reply" in
+            1 | demo)
+                CM_PROFILE="demo"
+                return 0
+                ;;
+            "" | 2 | training)
+                CM_PROFILE="training"
+                return 0
+                ;;
+            0)
+                echo "Cancelled."
+                return 2
+                ;;
+            *)
+                if ! stdin_is_tty; then
+                    log_warn "Invalid Cluster Manager profile '${reply}'. Enter 1 (demo) or 2 (training)."
+                    return 1
+                fi
+                echo "Invalid selection. Enter 1, 2 or 0."
+                ;;
+        esac
+    done
+}
+
 # Creates the settings file on first use; afterwards only the participant count can grow.
-# When CM_PARTICIPANT_PREFIX or CM_PARTICIPANT_COUNT is set, runs non-interactively.
+# When CM_PROFILE=demo, creates 0 participant accounts; when CM_PARTICIPANT_* is set, runs non-interactively.
 cm_prepare_settings() {
-    local prefix count current subnet
+    local prefix count current subnet rc=0 profile=""
     mkdir -p "$CM_STATE_DIR"
     chmod 700 "$CM_STATE_DIR"
     if [[ -f "$CM_SETTINGS" ]]; then
         # shellcheck source=/dev/null
         source "$CM_SETTINGS"
-        current="$PARTICIPANT_COUNT"
+        profile="${PROFILE:-$(cm_saved_profile)}"
+        current="${PARTICIPANT_COUNT:-0}"
+        if [[ "$profile" == "demo" && -z "${CM_PARTICIPANT_COUNT:-}" && "${CM_PROFILE:-demo}" == "demo" ]]; then
+            return 0
+        fi
         if [[ -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
             count="$CM_PARTICIPANT_COUNT"
-            if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 1 || count > 50 )); then
-                log_warn "CM_PARTICIPANT_COUNT must be a number between 1 and 50 (got '${count}')."
+            if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 0 || count > 50 )); then
+                log_warn "CM_PARTICIPANT_COUNT must be a number between 0 and 50 (got '${count}')."
                 return 1
             fi
             # Existing accounts are never removed; keep the higher count.
@@ -75,10 +151,19 @@ cm_prepare_settings() {
             fi
         fi
         sed -i "s/^PARTICIPANT_COUNT=.*/PARTICIPANT_COUNT=${count}/" "$CM_SETTINGS"
+        if (( count > 0 )) && grep -q '^PROFILE=demo$' "$CM_SETTINGS"; then
+            sed -i 's/^PROFILE=.*/PROFILE=training/' "$CM_SETTINGS"
+        fi
         return 0
     fi
 
-    if [[ -n "${CM_PARTICIPANT_PREFIX:-}" || -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
+    cm_read_profile || rc=$?
+    (( rc == 0 )) || return "$rc"
+
+    if [[ "$CM_PROFILE" == "demo" ]]; then
+        prefix="demo"
+        count=0
+    elif [[ -n "${CM_PARTICIPANT_PREFIX:-}" || -n "${CM_PARTICIPANT_COUNT:-}" ]]; then
         prefix="${CM_PARTICIPANT_PREFIX:-student}"
         count="${CM_PARTICIPANT_COUNT:-12}"
     else
@@ -91,7 +176,9 @@ cm_prepare_settings() {
         log_warn "Use lowercase letters, digits and hyphens, starting with a letter."
         return 1
     fi
-    if ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 1 || count > 50 )); then
+    if [[ "$CM_PROFILE" == "demo" ]]; then
+        count=0
+    elif ! [[ "$count" =~ ^[0-9]+$ ]] || (( count < 1 || count > 50 )); then
         log_warn "Enter a number between 1 and 50."
         return 1
     fi
@@ -99,6 +186,7 @@ cm_prepare_settings() {
     (
         umask 077
         cat > "$CM_SETTINGS" <<EOF
+PROFILE=${CM_PROFILE}
 SUBNET_PREFIX=${subnet}
 PARTICIPANT_PREFIX=${prefix}
 PARTICIPANT_COUNT=${count}
@@ -158,11 +246,14 @@ cm_write_access_files() {
     (
         umask 077
         echo "username,password,cluster_manager_url,keycloak_url" > "$csv"
-        for number in $(seq 1 "$PARTICIPANT_COUNT"); do
-            username="$(printf '%s%02d' "$PARTICIPANT_PREFIX" "$number")"
-            echo "${username},admingroup${number},${manager},${keycloak}" >> "$csv"
-        done
+        if (( PARTICIPANT_COUNT > 0 )); then
+            for number in $(seq 1 "$PARTICIPANT_COUNT"); do
+                username="$(printf '%s%02d' "$PARTICIPANT_PREFIX" "$number")"
+                echo "${username},admingroup${number},${manager},${keycloak}" >> "$csv"
+            done
+        fi
         cat > "${CM_STATE_DIR}/instructor-access.txt" <<EOF
+Profile:          ${PROFILE:-training}
 Cluster Manager:  ${manager}
 Instructor login: instructor / ${INSTRUCTOR_PASSWORD}
 Keycloak admin:   ${keycloak}/admin/  lab-admin / ${KEYCLOAK_ADMIN_PASSWORD}
@@ -172,8 +263,13 @@ EOF
 
 cm_install() {
     local -a versions=()
+    local rc=0
     version_env_args versions CM_
-    cm_prepare_settings || return 1
+    cm_prepare_settings || rc=$?
+    if (( rc == 2 )); then
+        return 0
+    fi
+    (( rc == 0 )) || return 1
     cm_ensure_infrastructure || return 1
     cm_lxc file push "$CM_SETTINGS" "local:${CM_VM}/root/cluster-manager.env" --mode 0600 || return 1
     cm_lxc file push "$CM_GUEST_SCRIPT" "local:${CM_VM}/root/cluster-manager-setup.sh" --mode 0700 || return 1
@@ -189,15 +285,153 @@ cm_install() {
     cm_show_access
 }
 
+# Generates a single-use enrollment token for CLUSTER_NAME via the Juju action inside lab-cluster-manager.
+cm_generate_join_token() {
+    local cluster_name="$1" raw=""
+    raw="$(cm_lxc exec "local:${CM_VM}" -- juju run -m lab-cm:cluster-manager \
+        microcloud-cluster-manager-k8s/leader enroll-cluster "cluster=${cluster_name}" --format json 2>/dev/null | cat)" || return 1
+    python3 - "$raw" <<'PY'
+import json, re, sys
+data = json.loads(sys.argv[1])
+def walk(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("token", "join-token", "join_token") and isinstance(v, str) and v.strip():
+                return v.strip()
+            found = walk(v)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = walk(item)
+            if found:
+                return found
+    elif isinstance(obj, str):
+        m = re.search(r"join\s+([A-Za-z0-9+/=_-]{24,})", obj)
+        if m:
+            return m.group(1)
+    return ""
+tok = walk(data)
+if not tok:
+    sys.exit(1)
+print(tok)
+PY
+}
+
+# Enrolls an initialized full MicroCloud workspace into the local Cluster Manager service (idempotent).
+cm_enroll_microcloud_workspace() {
+    local ws_name="$1" cluster_label="${2:-}"
+    local node1="${ws_name//_/-}-node-1" manager_ip="" current_cm="" token=""
+
+    if [[ ! -f "$CM_SETTINGS" ]]; then
+        log_warn "Cluster Manager is not installed yet. Install it from menu 9 first."
+        return 1
+    fi
+    manager_ip="$(
+        # shellcheck source=/dev/null
+        source "$CM_SETTINGS"
+        echo "${SUBNET_PREFIX}.220"
+    )"
+    [[ -n "$cluster_label" ]] || cluster_label="${ws_name%_microcloud}"
+
+    if ! lxc info "local:${node1}" >/dev/null 2>&1; then
+        log_warn "MicroCloud node ${node1} was not found."
+        return 1
+    fi
+
+    current_cm="$(lxc exec "local:${node1}" -- microcloud cluster-manager show 2>/dev/null | cat || true)"
+    if [[ "$current_cm" == *"${manager_ip}"* ]]; then
+        log_info "${ws_name} is already enrolled in Cluster Manager (${manager_ip})."
+        return 0
+    fi
+
+    log_info "Generating Cluster Manager join token for '${cluster_label}'..."
+    if ! token="$(cm_generate_join_token "$cluster_label")" || [[ -z "$token" ]]; then
+        log_warn "Could not generate an enrollment token for '${cluster_label}' (if the name is already registered, remove it in the Cluster Manager UI first)."
+        return 1
+    fi
+
+    log_info "Enrolling ${ws_name} (${node1}) into Cluster Manager..."
+    lxc exec "local:${node1}" -- microcloud cluster-manager join "$token" 2>&1 | cat
+    if (( PIPESTATUS[0] != 0 )); then
+        log_warn "Failed to enroll ${ws_name} into Cluster Manager."
+        return 1
+    fi
+    log_success "Enrolled ${ws_name} as '${cluster_label}' in Cluster Manager (https://${manager_ip})."
+}
+
+cm_enroll_menu() {
+    local -a full_mc_labs=()
+    local i=0 choice="" ws=""
+    if ! cm_installed || [[ ! -f "${CM_STATE_DIR}/instructor-access.txt" ]]; then
+        log_warn "Install Cluster Manager first (option 1)."
+        return 1
+    fi
+    mapfile -t full_mc_labs < <(list_existing_labs_for_scenario "microcloud" "full")
+    if (( ${#full_mc_labs[@]} == 0 )); then
+        log_warn "No full MicroCloud deployments found on this host (deploy one with menu 1 or menu 2 first)."
+        return 0
+    fi
+
+    print_section "Enroll Full MicroCloud Labs in Cluster Manager"
+    for i in "${!full_mc_labs[@]}"; do
+        printf '  %d) %s\n' "$((i + 1))" "${full_mc_labs[$i]}"
+    done
+    echo "  a) Enroll ALL full MicroCloud labs above"
+    echo "  0) Cancel"
+    echo ""
+    read -r -p "Select: " choice || return 0
+    choice="${choice//[[:space:]]/}"
+    case "${choice,,}" in
+        0 | "")
+            echo "Cancelled."
+            return 0
+            ;;
+        a | all)
+            for ws in "${full_mc_labs[@]}"; do
+                cm_enroll_microcloud_workspace "$ws" || return 1
+            done
+            ;;
+        *)
+            if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#full_mc_labs[@]} )); then
+                cm_enroll_microcloud_workspace "${full_mc_labs[$((choice - 1))]}"
+            else
+                echo "Invalid selection."
+                return 1
+            fi
+            ;;
+    esac
+}
+
 cm_show_access() {
     if [[ ! -f "${CM_STATE_DIR}/instructor-access.txt" ]]; then
         log_warn "Cluster Manager has not completed installation yet."
         return 1
     fi
     print_section "Cluster Manager access"
-    cat "${CM_STATE_DIR}/instructor-access.txt"
+    if [[ -f "$CM_SETTINGS" ]]; then
+        local vm_state=""
+        vm_state="$(cm_lxc list "local:${CM_VM}" --format csv -c s 2>/dev/null | head -n 1)"
+        (
+            # shellcheck source=/dev/null
+            source "$CM_SETTINGS"
+            ui_card_open "Cluster Manager" "${PROFILE:-training} · ${vm_state:-RUNNING}"
+            ui_card_kv "Cluster Manager" "https://${SUBNET_PREFIX}.220"
+            ui_card_kv "Instructor login" "instructor / ${INSTRUCTOR_PASSWORD}"
+            ui_card_kv "Keycloak admin" "http://${SUBNET_PREFIX}.210:8080/admin/  (lab-admin / ${KEYCLOAK_ADMIN_PASSWORD})"
+            if (( ${PARTICIPANT_COUNT:-0} > 0 )); then
+                ui_card_kv "Participant list" "${CM_STATE_DIR}/participant-access.csv (${PARTICIPANT_COUNT} accounts)"
+            else
+                ui_card_kv "Participant list" "none (demo profile)"
+            fi
+            ui_card_close
+        )
+    else
+        cat "${CM_STATE_DIR}/instructor-access.txt"
+        echo ""
+        print_kv "Participant list" "${CM_STATE_DIR}/participant-access.csv"
+    fi
     echo ""
-    print_kv "Participant list" "${CM_STATE_DIR}/participant-access.csv"
     log_warn "HTTP Keycloak and simple passwords: use only on the private lab network/VPN."
 }
 
@@ -251,18 +485,23 @@ cm_destroy() {
 }
 
 cluster_manager_menu() {
-    local choice
-    print_section "Cluster Manager (one shared instructor service per host)"
-    echo "  1) Install / resume / add participant accounts"
+    local choice=""
+    if [[ ! -f "${CM_STATE_DIR}/instructor-access.txt" ]]; then
+        cm_install
+        return $?
+    fi
+    print_section "Cluster Manager ($(cm_saved_profile) profile)"
+    echo "  1) Resume / verify installation (or add participant accounts in training mode)"
     echo "  2) Show access"
-    echo "  3) Destroy Cluster Manager service"
-    echo "  0) Cancel"
+    echo "  3) Enroll full MicroCloud lab(s) automatically"
+    echo "  0) Back to the main menu   (use menu 13 > Destroy environments to remove)"
     echo ""
-    read -r -p "Select: " choice
-    case "$choice" in
+    read -r -p "Select: " choice || return 0
+    case "${choice//[[:space:]]/}" in
         1) cm_install ;;
         2) cm_show_access ;;
-        3) cm_destroy ;;
-        *) echo "Cancelled." ;;
+        3) cm_enroll_menu ;;
+        0 | "") echo "Cancelled." ;;
+        *) echo "Invalid selection."; return 1 ;;
     esac
 }

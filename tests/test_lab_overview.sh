@@ -105,9 +105,11 @@ EOF
 lab_overview > "$TMP/output"
 output="$(cat "$TMP/output")"
 for text in "Instructor services" "Participant labs (5)" "Export" \
-    "group1 | MicroCloud training" "group10 | MicroCloud training" \
-    "snap | K8s Snap" "juju | K8s Juju training" "no nodes found" \
-    "OVN uplink (microcloud init)" "Network forwards (after init)" \
+    "┌─ group1  [MicroCloud training · 1/2 Running]" \
+    "┌─ group10  [MicroCloud training · no VMs]" \
+    "┌─ snap  [K8s Snap · 1/1 Running]" \
+    "┌─ juju  [K8s Juju training · no VMs]" "no nodes found" \
+    "▸ OVN uplink (microcloud init)" "▸ Network forwards (after init)" \
     "DR partner         instructor" "UPLINK ipv4.routes 172.30.1.224/27" \
     "https://172.31.0.220" "Username           instructor" \
     "Password           InstructorTest123" \
@@ -121,6 +123,10 @@ for text in "Instructor services" "Participant labs (5)" "Export" \
 done
 [[ "$output" != *"OidcSecretMustStayHidden"* ]] || fail "The overview must not print the OIDC client secret"
 
+# TTY rendering enables ANSI color accents while preserving literal content.
+tty_output="$(LAB_FORCE_COLOR=1 lab_overview)"
+[[ "$tty_output" == *$'\033['* ]] || fail "Interactive TTY overview should include ANSI styling"
+
 python3 - "$TMP/output" "$LAB_OVERVIEW_DIR/all-labs.csv" <<'PY'
 import csv
 import pathlib
@@ -129,8 +135,8 @@ import sys
 
 text = pathlib.Path(sys.argv[1]).read_text()
 assert "\x1b" not in text, "Redirected overview must be plain text"
-assert text.index("Instructor services") < text.index("Participant labs (5)") < text.index("\nExport\n")
-assert text.index("group1 |") < text.index("group2 |") < text.index("group10 |"), "Natural lab order"
+assert text.index("Instructor services") < text.index("Participant labs (5)") < text.index("══ Export ")
+assert text.index("┌─ group1 ") < text.index("┌─ group2 ") < text.index("┌─ group10 "), "Natural lab order"
 assert text.index("node-2") < text.index("node-10"), "Natural node order"
 assert re.search(r"NODE\s+STATE\s+MANAGEMENT IP", text)
 assert re.search(r"node-2\s+RUNNING\s+10\.0\.0\.2", text), "Prefer management NIC"
@@ -164,7 +170,7 @@ PY
     lab_overview_nodes() { echo "node-1|RUNNING|10.0.0.5"; }
     get_microcloud_uplink_cidr() { echo 172.30.3.0/24; }
     output="$(lab_overview)"
-    assert_contains "$output" "full | MicroCloud"
+    assert_contains "$output" "┌─ full  [MicroCloud · 1/1 Running]"
     [[ "$output" != *"DR partner"* ]] || fail "Full deployments must not get a training partner"
     grep -qx '"MicroCloud","full","","10.0.0.5","172.30.3.1/24","172.30.3.100","172.30.3.200","8.8.8.8","172.30.3.224/27"' \
         "$LAB_OVERVIEW_DIR/all-labs.csv" || fail "Full MicroCloud CSV changed"
@@ -174,10 +180,10 @@ PY
 (
     value='a-literal-password-with-\n-and-\t'
     output="$(lab_overview_field Password "$value")"
-    [[ "$output" == "    Password           $value" ]] || fail "Access values must be printed literally"
+    [[ "$output" == "  │  Password           $value" ]] || fail "Access values must be printed literally"
 )
 
-# Empty host: no stale rows or invented addresses, but keep setup menu hints.
+# Empty host: no stale rows or invented addresses, and uninstalled services collapse cleanly with setup menu hints.
 (
     tofu() { echo default; }
     lxc() { :; }
@@ -189,10 +195,12 @@ PY
     MAAS_ACCESS="$TMP/missing-maas.env"
     output="$(lab_overview)"
     for text in "Participant labs (0)" "No participant labs found." \
-        "not installed (menu 9)" "not installed (menu 10)" "not installed (menu 11)" \
-        "not installed (menu 12)"; do
+        "Shared & demo services         0 / 4 (none)" \
+        "Not installed" "Cluster Manager (menu 9)" "Landscape (menu 10)" \
+        "COS Lite (menu 11)" "MAAS (menu 12)"; do
         assert_contains "$output" "$text"
     done
+    [[ "$output" != *"┌─ Cluster Manager"* ]] || fail "Uninstalled services must not render full cards"
     [[ "$(wc -l < "$LAB_OVERVIEW_DIR/all-labs.csv")" == 1 ]] || fail "Empty CSV must have only the header"
 )
 
@@ -314,6 +322,48 @@ import sys
 for line in sys.argv[1].splitlines():
     assert len(line) <= 80, f"MAAS training overview line exceeds 80 columns: {line!r}"
 PY
+)
+
+# Student Lab Status & Progress view and Menu 7 submenu (1=details, 2=progress, 3=both).
+(
+    lab_progress_exec() {
+        local inst="$1" script="$2"
+        if [[ "$script" == *"u.pro.status.is_attached"* ]]; then
+            case "$inst" in
+                group2-*) echo "attached" ;;
+                *) echo "detached" ;;
+            esac
+            return 0
+        fi
+        case "$inst" in
+            group1-*) echo "0|snaps only|awaiting init" ;;
+            group2-*) echo "1|ONLINE (3/3 mbr)|UPLINK+fwd, 2 inst" ;;
+            snap-*)   echo "1|Ready (1/1 nodes)|3 default pods" ;;
+            *)        echo "0|not installed|awaiting setup" ;;
+        esac
+    }
+    prog_out="$(lab_student_progress)"
+    for text in "Student Lab Status & Progress" \
+        "┌─ Live Classroom Status  [5 labs · 3 running · 2 stopped]" \
+        "│  group1      MC training   1/2 part  snaps only           awaiting init      0/1 detach" \
+        "│  group2      MC training   1/1 up    ONLINE (3/3 mbr)     UPLINK+fwd, 2 inst 1/1 attach" \
+        "│  group10     MC training   0/0 none  no VMs               -                  -" \
+        "│  snap        K8s Snap      1/1 up    Ready (1/1 nodes)    3 default pods     0/1 detach" \
+        "Total labs                     5 (3 running, 2 stopped)" \
+        "Healthy clusters               2 / 5" \
+        "Ubuntu Pro attached VMs        1"; do
+        assert_contains "$prog_out" "$text"
+    done
+
+    # Submenu option 2 runs progress; option 3 runs both details and progress.
+    sub_out="$(LAB_OVERVIEW_FORCE_MENU=1 lab_overview_menu <<< "2")"
+    assert_contains "$sub_out" "1) Environment details & access"
+    assert_contains "$sub_out" "2) Student lab status & progress"
+    assert_contains "$sub_out" "Student Lab Status & Progress"
+
+    both_out="$(LAB_OVERVIEW_FORCE_MENU=1 lab_overview_menu <<< "3")"
+    assert_contains "$both_out" "Instructor services"
+    assert_contains "$both_out" "Student Lab Status & Progress"
 )
 
 echo "PASS: overview sections, readable node tables, service states, DR pairs and unchanged private CSV"

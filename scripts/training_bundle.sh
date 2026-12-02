@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-step MicroCloud Training + Shared Services orchestrator (menu 13) and
+# One-step MicroCloud Classroom Bundle orchestrator (menu 8) and
 # per-participant access card generator. Sourced by orchestrate.sh, or run
 # directly with --cards to regenerate access cards from the current host state.
 # shellcheck disable=SC2034
@@ -253,28 +253,28 @@ tb_check_prerequisites() {
             echo "${PARTICIPANT_PREFIX:-}"
         )"
         if [[ -n "$cm_prefix" && -n "${TB_PREFIX:-}" && "$cm_prefix" != "$TB_PREFIX" ]]; then
-            log_warn "Cluster Manager is already configured with prefix '${cm_prefix}' (requested '${TB_PREFIX}'). Use '${cm_prefix}' or destroy Cluster Manager from menu 8 first."
+            log_warn "Cluster Manager is already configured with prefix '${cm_prefix}' (requested '${TB_PREFIX}'). Use '${cm_prefix}' or destroy Cluster Manager from menu 13 first."
             return 1
         fi
     fi
     if (( TB_USE_LANDSCAPE )); then
         saved="$(landscape_saved_profile 2>/dev/null || true)"
         if [[ "$saved" == "demo" ]]; then
-            log_warn "Landscape is currently installed with the 'demo' profile; destroy it from menu 8 first."
+            log_warn "Landscape is currently installed with the 'demo' profile; destroy it from menu 13 first."
             return 1
         fi
     fi
     if (( TB_USE_COS )); then
         saved="$(cos_saved_profile 2>/dev/null || true)"
         if [[ "$saved" == "demo" ]]; then
-            log_warn "COS Lite is currently installed with the 'demo' profile; destroy it from menu 8 first."
+            log_warn "COS Lite is currently installed with the 'demo' profile; destroy it from menu 13 first."
             return 1
         fi
     fi
     if (( TB_USE_MAAS )); then
         saved="$(maas_saved_profile 2>/dev/null || true)"
         if [[ "$saved" == "demo" ]]; then
-            log_warn "MAAS is currently installed with the 'demo' profile; destroy it from menu 8 first."
+            log_warn "MAAS is currently installed with the 'demo' profile; destroy it from menu 13 first."
             return 1
         fi
         if ! tb_lxc info "local:${MAAS_VM}" >/dev/null 2>&1; then
@@ -336,21 +336,33 @@ tb_selected_services_label() {
     fi
 }
 
-# Generates instructor-summary.txt and one card per MicroCloud training lab under cards/.
+tb_k8s_node_role() {
+    case "$1" in
+        ctrl)     echo "Juju controller" ;;
+        cp-*)     echo "Control plane" ;;
+        worker-*) echo "Worker" ;;
+        *)        echo "Training node" ;;
+    esac
+}
+
+# Generates instructor-summary.txt and one self-contained access card per training participant
+# under cards/, covering MicroCloud Training, Canonical K8s Snap Training, Canonical K8s Juju
+# Training, or any combination of those labs for the same participant prefix.
 tb_write_access_cards() {
     local labs=() entry="" lab="" workspace="" scenario="" mode=""
-    local mc_labs=() mc_workspaces=() i=0 partner="" partner_ws="" partner_uplink="" card=""
-    local nodes=() node_line="" node="" status="" ip="" first_ip=""
+    local participants=() mc_labs=() mc_workspaces=() snap_count=0 juju_count=0
+    local p_idx=0 mc_idx=0 partner="" partner_ws="" partner_uplink="" partner_ips="" card=""
+    local nodes=() partner_nodes=() node_line="" node="" status="" ip="" role="" first_ip="" ctrl_ip="" cp1_ip=""
     local uplink="" gateway="" range="" routes="" mgmt_cidr=""
     local host_user="${TB_HOST_USER:-${USER:-$(id -un)}}" host_addr=""
     local cm_subnet="" cm_url="" kc_url="" cm_inst_pw="" cm_kc_pw=""
     local ls_profile="" ls_ip="" ls_email="" ls_pw=""
     local cos_profile="" cos_subnet="" cos_ip="" cos_admin_pw="" cos_viewer="" cos_viewer_pw="" cos_dash="" cos_rw=""
     local maas_profile="" maas_subnet="" maas_ip="" maas_admin_pw="" maas_count=0 maas_url=""
-    local cm_user="" cm_pw="" slot_idx=0 slot="" maas_user="" maas_pw="" maas_pool="" maas_machine=""
-    local pro_token=""
-    local -a pro_tokens=() card_cidrs=() all_cidrs=()
-    declare -A partners=() lab_to_ws=()
+    local cm_user="" cm_pw="" csv_line="" slot_idx=0 slot="" maas_user="" maas_pw="" maas_pool="" maas_machine=""
+    local pro_token="" sec_num=0 manual_targets=""
+    local -a pro_tokens=() card_cidrs=() all_cidrs=() env_labels=() all_training_ws=()
+    declare -A seen_participant=() mc_ws_map=() snap_ws_map=() juju_ws_map=() mc_idx_map=() partners=()
 
     if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]]; then
         tb_load_pro_tokens "$TB_PRO_TOKENS_FILE" pro_tokens || return 1
@@ -364,23 +376,40 @@ tb_write_access_cards() {
     mapfile -t labs < <(lab_overview_list_labs)
     for entry in "${labs[@]}"; do
         read -r lab workspace scenario mode <<< "$entry"
-        if [[ "$scenario" == "microcloud" && "$mode" == "training" ]]; then
-            mc_labs+=("$lab")
-            mc_workspaces+=("$workspace")
-            lab_to_ws["$lab"]="$workspace"
+        [[ "$mode" == "training" ]] || continue
+        if [[ -z "${seen_participant[$lab]:-}" ]]; then
+            seen_participant["$lab"]=1
+            participants+=("$lab")
         fi
+        all_training_ws+=("$workspace")
+        case "$scenario" in
+            microcloud)
+                mc_idx_map["$lab"]=${#mc_labs[@]}
+                mc_labs+=("$lab")
+                mc_workspaces+=("$workspace")
+                mc_ws_map["$lab"]="$workspace"
+                ;;
+            k8s-snap)
+                snap_ws_map["$lab"]="$workspace"
+                snap_count=$((snap_count + 1))
+                ;;
+            k8s-juju)
+                juju_ws_map["$lab"]="$workspace"
+                juju_count=$((juju_count + 1))
+                ;;
+        esac
     done
 
-    if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]] && (( ${#pro_tokens[@]} < ${#mc_labs[@]} )); then
-        log_warn "Ubuntu Pro tokens file ${TB_PRO_TOKENS_FILE} has ${#pro_tokens[@]} token(s), but ${#mc_labs[@]} MicroCloud training lab(s) exist."
+    if [[ -n "${TB_PRO_TOKENS_FILE:-}" ]] && (( ${#pro_tokens[@]} < ${#participants[@]} )); then
+        log_warn "Ubuntu Pro tokens file ${TB_PRO_TOKENS_FILE} has ${#pro_tokens[@]} token(s), but ${#participants[@]} training participant(s) exist."
         return 1
     fi
 
-    for i in "${!mc_labs[@]}"; do
-        if (( i % 2 == 0 )); then
-            partners["${mc_labs[$i]}"]="${mc_labs[$((i + 1))]:-instructor}"
+    for mc_idx in "${!mc_labs[@]}"; do
+        if (( mc_idx % 2 == 0 )); then
+            partners["${mc_labs[$mc_idx]}"]="${mc_labs[$((mc_idx + 1))]:-instructor}"
         else
-            partners["${mc_labs[$i]}"]="${mc_labs[$((i - 1))]}"
+            partners["${mc_labs[$mc_idx]}"]="${mc_labs[$((mc_idx - 1))]}"
         fi
     done
 
@@ -430,28 +459,35 @@ tb_write_access_cards() {
         [[ "$maas_ip" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] && maas_subnet="${BASH_REMATCH[1]}"
     fi
 
-    # Collect host-wide CIDRs for instructor summary tunnel reference.
-    if (( ${#mc_labs[@]} > 0 )); then
-        mapfile -t nodes < <(lab_overview_nodes "${mc_workspaces[0]//_/-}-")
-        if (( ${#nodes[@]} > 0 )); then
-            IFS='|' read -r _ _ first_ip <<< "${nodes[0]}"
-        fi
-    fi
+    # Collect host-wide CIDRs across any training lab and shared services.
+    for workspace in "${all_training_ws[@]}"; do
+        mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+        for node_line in "${nodes[@]}"; do
+            IFS='|' read -r _ _ ip <<< "$node_line"
+            if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                first_ip="$ip"
+                break 2
+            fi
+        done
+    done
     mgmt_cidr="$(tb_detect_mgmt_cidr "$first_ip")"
     tb_append_unique_cidr all_cidrs "$mgmt_cidr"
     for workspace in "${mc_workspaces[@]}"; do
         tb_append_unique_cidr all_cidrs "$(get_microcloud_uplink_cidr "$workspace" 2>/dev/null || true)"
     done
-    [[ -n "$cm_subnet" ]] && tb_append_unique_cidr all_cidrs "${cm_subnet}.0/24"
-    [[ -n "$cos_subnet" ]] && tb_append_unique_cidr all_cidrs "${cos_subnet}.0/24"
-    [[ -n "$maas_subnet" ]] && tb_append_unique_cidr all_cidrs "${maas_subnet}.0/24"
+    if (( ${#mc_labs[@]} > 0 )); then
+        [[ -n "$cm_subnet" ]] && tb_append_unique_cidr all_cidrs "${cm_subnet}.0/24"
+        [[ -n "$cos_subnet" ]] && tb_append_unique_cidr all_cidrs "${cos_subnet}.0/24"
+        [[ -n "$maas_subnet" ]] && tb_append_unique_cidr all_cidrs "${maas_subnet}.0/24"
+    fi
 
-    # Write instructor-only summary (all admin credentials).
+    # Write instructor-only summary (all admin credentials & class inventory).
     {
-        echo "MicroCloud Training + Shared Services — Instructor Summary"
+        echo "Technical Training — Instructor Access Summary"
         echo "=========================================================="
         echo ""
-        echo "Participant labs: ${#mc_labs[@]}"
+        echo "Participants:     ${#participants[@]} (MicroCloud: ${#mc_labs[@]}, K8s Snap: ${snap_count}, K8s Juju: ${juju_count})"
+        echo "Participant labs: ${#all_training_ws[@]}"
         echo "Access cards dir: ${TRAINING_CARDS_DIR}"
         if (( ${#all_cidrs[@]} > 0 )); then
             echo "SSH tunnel (all): sshuttle -r ${host_user}@${host_addr} ${all_cidrs[*]}"
@@ -487,171 +523,318 @@ tb_write_access_cards() {
             echo "  CSV:        ${MAAS_PARTICIPANT_CSV}"
             echo ""
         fi
-        if (( ${#pro_tokens[@]} > 0 && ${#mc_labs[@]} > 0 )); then
+        if (( ${#pro_tokens[@]} > 0 && ${#participants[@]} > 0 )); then
             echo "[Ubuntu Pro Token Assignments (from ${TB_PRO_TOKENS_FILE})]"
-            for i in "${!mc_labs[@]}"; do
-                echo "  ${mc_labs[$i]}: ${pro_tokens[$i]}"
+            for p_idx in "${!participants[@]}"; do
+                echo "  ${participants[$p_idx]}: ${pro_tokens[$p_idx]}"
             done
             echo ""
         fi
     } > "$TRAINING_INSTRUCTOR_SUMMARY"
     chmod 600 "$TRAINING_INSTRUCTOR_SUMMARY"
 
-    # Write one self-contained card per participant MicroCloud training lab.
-    for i in "${!mc_labs[@]}"; do
-        lab="${mc_labs[$i]}"
-        workspace="${mc_workspaces[$i]}"
-        partner="${partners[$lab]:-instructor}"
+    # Write one self-contained, structured card per training participant.
+    for p_idx in "${!participants[@]}"; do
+        lab="${participants[$p_idx]}"
         card="${TRAINING_CARDS_DIR}/${lab}.txt"
-        mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+        env_labels=()
+        [[ -n "${mc_ws_map[$lab]:-}" ]] && env_labels+=("MicroCloud 3 LTS")
+        [[ -n "${snap_ws_map[$lab]:-}" ]] && env_labels+=("Canonical K8s (Snap)")
+        [[ -n "${juju_ws_map[$lab]:-}" ]] && env_labels+=("Canonical K8s (Juju)")
+
+        # Gather first reachable IP across any of this participant's training labs for management CIDR.
         first_ip=""
-        if (( ${#nodes[@]} > 0 )); then
-            IFS='|' read -r _ _ first_ip <<< "${nodes[0]}"
-        fi
-        uplink="$(get_microcloud_uplink_cidr "$workspace" 2>/dev/null || true)"
-        gateway="" range="" routes=""
-        if [[ "$uplink" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
-            gateway="$(microcloud_uplink_gateway "$uplink")"
-            range="$(microcloud_uplink_ovn_range "$uplink")"
-            routes="$(microcloud_uplink_forward_routes "$uplink")"
-        fi
+        for workspace in "${mc_ws_map[$lab]:-}" "${snap_ws_map[$lab]:-}" "${juju_ws_map[$lab]:-}"; do
+            [[ -n "$workspace" ]] || continue
+            mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+            for node_line in "${nodes[@]}"; do
+                IFS='|' read -r _ _ ip <<< "$node_line"
+                if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    first_ip="$ip"
+                    break 2
+                fi
+            done
+        done
 
         card_cidrs=()
         tb_append_unique_cidr card_cidrs "$(tb_detect_mgmt_cidr "$first_ip")"
-        tb_append_unique_cidr card_cidrs "$uplink"
-        partner_ws="${lab_to_ws[$partner]:-}"
-        if [[ -n "$partner_ws" ]]; then
-            partner_uplink="$(get_microcloud_uplink_cidr "$partner_ws" 2>/dev/null || true)"
-            tb_append_unique_cidr card_cidrs "$partner_uplink"
+        if [[ -n "${mc_ws_map[$lab]:-}" ]]; then
+            uplink="$(get_microcloud_uplink_cidr "${mc_ws_map[$lab]}" 2>/dev/null || true)"
+            tb_append_unique_cidr card_cidrs "$uplink"
+            partner="${partners[$lab]:-instructor}"
+            partner_ws="${mc_ws_map[$partner]:-}"
+            if [[ -n "$partner_ws" ]]; then
+                partner_uplink="$(get_microcloud_uplink_cidr "$partner_ws" 2>/dev/null || true)"
+                tb_append_unique_cidr card_cidrs "$partner_uplink"
+            fi
+            [[ -n "$cm_subnet" ]] && tb_append_unique_cidr card_cidrs "${cm_subnet}.0/24"
+            [[ -n "$cos_subnet" ]] && tb_append_unique_cidr card_cidrs "${cos_subnet}.0/24"
+            [[ -n "$maas_subnet" ]] && tb_append_unique_cidr card_cidrs "${maas_subnet}.0/24"
         fi
-        [[ -n "$cm_subnet" ]] && tb_append_unique_cidr card_cidrs "${cm_subnet}.0/24"
-        [[ -n "$cos_subnet" ]] && tb_append_unique_cidr card_cidrs "${cos_subnet}.0/24"
-        [[ -n "$maas_subnet" ]] && tb_append_unique_cidr card_cidrs "${maas_subnet}.0/24"
 
         pro_token=""
-        if (( ${#pro_tokens[@]} > i )); then
-            pro_token="${pro_tokens[$i]}"
+        if (( ${#pro_tokens[@]} > p_idx )); then
+            pro_token="${pro_tokens[$p_idx]}"
         fi
+        sec_num=0
+
+        local assigned_labs=""
+        printf -v assigned_labs '%s, ' "${env_labels[@]}"
+        assigned_labs="${assigned_labs%, }"
 
         {
-            echo "Participant Access Card: ${lab}"
             echo "=========================================================="
-            echo "DR Partner: ${partner}"
+            echo "Participant Access Card: ${lab}"
+            echo "Assigned Labs:           ${assigned_labs}"
+            if [[ -n "${mc_ws_map[$lab]:-}" ]]; then
+                echo "DR Partner: ${partners[$lab]:-instructor}"
+            fi
+            echo "=========================================================="
+
+            sec_num=$((sec_num + 1))
             echo ""
-            echo "[MicroCloud Lab Nodes]"
-            for node_line in "${nodes[@]}"; do
-                IFS='|' read -r node status ip <<< "$node_line"
-                printf '  %-14s %-10s %s\n' "$node" "$status" "$ip"
-            done
-            echo "  SSH: ssh -i ~/.ssh/id_rsa_lab ubuntu@<NODE_IP>"
+            echo "----------------------------------------------------------"
+            echo "${sec_num}. SSH & Browser Access from Your Laptop"
+            echo "----------------------------------------------------------"
+            echo "  SSH private key:  ~/.ssh/id_rsa_lab   (run: chmod 600 ~/.ssh/id_rsa_lab)"
+            echo "  Default VM user:  ubuntu"
+            echo "  Connect command:  ssh -i ~/.ssh/id_rsa_lab ubuntu@<NODE_IP>"
             if (( ${#card_cidrs[@]} > 0 )); then
                 echo ""
-                echo "[Browser Access from Your Laptop (SSH Tunnel)]"
+                echo "  [Browser Access from Your Laptop (SSH Tunnel)]"
                 echo "  Linux / macOS (sshuttle):"
                 echo "    sshuttle -r ${host_user}@${host_addr} --ssh-cmd \"ssh -i ~/.ssh/id_rsa_lab\" ${card_cidrs[*]}"
                 echo "  Windows / SOCKS5 proxy (localhost:1080):"
                 echo "    ssh -i ~/.ssh/id_rsa_lab -D 1080 -N ${host_user}@${host_addr}"
             fi
-            if [[ -n "$gateway" ]]; then
+
+            if [[ -n "${mc_ws_map[$lab]:-}" ]]; then
+                workspace="${mc_ws_map[$lab]}"
+                partner="${partners[$lab]:-instructor}"
+                mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+                uplink="$(get_microcloud_uplink_cidr "$workspace" 2>/dev/null || true)"
+                gateway="" range="" routes=""
+                if [[ "$uplink" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+                    gateway="$(microcloud_uplink_gateway "$uplink")"
+                    range="$(microcloud_uplink_ovn_range "$uplink")"
+                    routes="$(microcloud_uplink_forward_routes "$uplink")"
+                fi
+                partner_ips=""
+                if [[ -n "${mc_ws_map[$partner]:-}" ]]; then
+                    mapfile -t partner_nodes < <(lab_overview_nodes "${mc_ws_map[$partner]//_/-}-")
+                    for node_line in "${partner_nodes[@]}"; do
+                        IFS='|' read -r _ _ ip <<< "$node_line"
+                        [[ "$ip" != "-" && -n "$ip" ]] && partner_ips+="${ip}, "
+                    done
+                    partner_ips="${partner_ips%, }"
+                fi
+
+                sec_num=$((sec_num + 1))
                 echo ""
-                echo "[OVN Uplink (microcloud init)]"
-                echo "  Gateway:            ${gateway}"
-                echo "  Address range:      ${range}"
-                echo "  DNS:                ${MICROCLOUD_UPLINK_DNS}"
-                echo "  UPLINK ipv4.routes: ${routes}"
+                echo "----------------------------------------------------------"
+                echo "${sec_num}. MicroCloud Training Lab"
+                echo "----------------------------------------------------------"
+                echo "  [MicroCloud Lab Nodes]"
+                printf '  %-14s %-10s %-16s %s\n' "NODE" "STATE" "MANAGEMENT IP" "SSH COMMAND"
+                printf '  %-14s %-10s %-16s %s\n' "--------------" "----------" "----------------" "------------------------------------------"
+                first_ip=""
+                for node_line in "${nodes[@]}"; do
+                    IFS='|' read -r node status ip <<< "$node_line"
+                    [[ -z "$first_ip" && "$ip" != "-" ]] && first_ip="$ip"
+                    if [[ "$ip" != "-" && -n "$ip" ]]; then
+                        printf '  %-14s %-10s %-16s ssh -i ~/.ssh/id_rsa_lab ubuntu@%s\n' "$node" "$status" "$ip" "$ip"
+                    else
+                        printf '  %-14s %-10s %-16s -\n' "$node" "$status" "$ip"
+                    fi
+                done
+                echo ""
+                echo "  Node disks:         root (OS) + dedicated Ceph disk + extra local storage disk"
+                if [[ -n "$first_ip" ]]; then
+                    echo "  MicroCloud Web UI:  https://${first_ip}:8443   (after 'microcloud init'; accept self-signed cert)"
+                fi
+                echo "  LTS snap channels:  lxd=${LXD_CHANNEL}  microceph=${MICROCEPH_CHANNEL}  microovn=${MICROOVN_CHANNEL}  microcloud=${MICROCLOUD_CHANNEL}  (use --cohort=\"+\")"
+                if [[ -n "$gateway" ]]; then
+                    echo ""
+                    echo "  [OVN Uplink (microcloud init)]"
+                    echo "  Gateway:            ${gateway}"
+                    echo "  Address range:      ${range}"
+                    echo "  DNS:                ${MICROCLOUD_UPLINK_DNS}"
+                    echo "  UPLINK ipv4.routes: ${routes}"
+                fi
+                echo ""
+                echo "  [Disaster Recovery Pairing]"
+                if [[ -n "$partner_ips" ]]; then
+                    echo "  DR Partner:         ${partner}   (partner node IPs: ${partner_ips})"
+                else
+                    echo "  DR Partner:         ${partner}"
+                fi
             fi
-            if [[ -n "$pro_token" ]]; then
+
+            if [[ -n "${snap_ws_map[$lab]:-}" ]]; then
+                workspace="${snap_ws_map[$lab]}"
+                mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+                sec_num=$((sec_num + 1))
                 echo ""
-                echo "[Ubuntu Pro (Lab 1 Task 5)]"
+                echo "----------------------------------------------------------"
+                echo "${sec_num}. Canonical Kubernetes — Snap Training Lab"
+                echo "----------------------------------------------------------"
+                printf '  %-14s %-16s %-10s %-16s %s\n' "NODE" "ROLE" "STATE" "MANAGEMENT IP" "SSH COMMAND"
+                printf '  %-14s %-16s %-10s %-16s %s\n' "--------------" "----------------" "----------" "----------------" "------------------------------------------"
+                cp1_ip=""
+                for node_line in "${nodes[@]}"; do
+                    IFS='|' read -r node status ip <<< "$node_line"
+                    role="$(tb_k8s_node_role "$node")"
+                    [[ -z "$cp1_ip" && "$node" == cp-* && "$ip" != "-" ]] && cp1_ip="$ip"
+                    if [[ "$ip" != "-" && -n "$ip" ]]; then
+                        printf '  %-14s %-16s %-10s %-16s ssh -i ~/.ssh/id_rsa_lab ubuntu@%s\n' "$node" "$role" "$status" "$ip" "$ip"
+                    else
+                        printf '  %-14s %-16s %-10s %-16s -\n' "$node" "$role" "$status" "$ip"
+                    fi
+                done
+                echo ""
+                echo "  Snap install:       sudo snap install k8s --channel=${K8S_CHANNEL} --classic"
+                if [[ -n "$cp1_ip" ]]; then
+                    echo "  Bootstrap node:     cp-1 (${cp1_ip}) -> run 'sudo k8s bootstrap', then join remaining nodes"
+                fi
+            fi
+
+            if [[ -n "${juju_ws_map[$lab]:-}" ]]; then
+                workspace="${juju_ws_map[$lab]}"
+                mapfile -t nodes < <(lab_overview_nodes "${workspace//_/-}-")
+                sec_num=$((sec_num + 1))
+                echo ""
+                echo "----------------------------------------------------------"
+                echo "${sec_num}. Canonical Kubernetes — Juju Training Lab"
+                echo "----------------------------------------------------------"
+                printf '  %-14s %-16s %-10s %-16s %s\n' "NODE" "ROLE" "STATE" "MANAGEMENT IP" "SSH COMMAND"
+                printf '  %-14s %-16s %-10s %-16s %s\n' "--------------" "----------------" "----------" "----------------" "------------------------------------------"
+                ctrl_ip=""
+                manual_targets=""
+                for node_line in "${nodes[@]}"; do
+                    IFS='|' read -r node status ip <<< "$node_line"
+                    role="$(tb_k8s_node_role "$node")"
+                    [[ "$node" == "ctrl" && "$ip" != "-" ]] && ctrl_ip="$ip"
+                    [[ "$node" != "ctrl" && "$ip" != "-" && -n "$ip" ]] && manual_targets+="ssh:ubuntu@${ip} (${node}), "
+                    if [[ "$ip" != "-" && -n "$ip" ]]; then
+                        printf '  %-14s %-16s %-10s %-16s ssh -i ~/.ssh/id_rsa_lab ubuntu@%s\n' "$node" "$role" "$status" "$ip" "$ip"
+                    else
+                        printf '  %-14s %-16s %-10s %-16s -\n' "$node" "$role" "$status" "$ip"
+                    fi
+                done
+                manual_targets="${manual_targets%, }"
+                echo ""
+                if [[ -n "$ctrl_ip" ]]; then
+                    echo "  Controller login:   ssh -i ~/.ssh/id_rsa_lab ubuntu@${ctrl_ip}"
+                fi
+                echo "  Juju channel:       sudo snap install juju --channel=${JUJU_CHANNEL}"
+                echo "  K8s charms:         k8s & k8s-worker --channel=${K8S_CHARM_CHANNEL} --base=${K8S_CHARM_BASE}"
+                if [[ -n "$manual_targets" ]]; then
+                    echo "  Manual cloud hosts: ${manual_targets}"
+                fi
+            fi
+
+            if [[ -n "$pro_token" ]]; then
+                sec_num=$((sec_num + 1))
+                echo ""
+                echo "----------------------------------------------------------"
+                echo "${sec_num}. Ubuntu Pro (Security Maintenance & Livepatch)"
+                echo "----------------------------------------------------------"
                 echo "  Personal token:   ${pro_token}"
                 echo "  Attach each node: sudo pro attach ${pro_token}"
-                echo "  Wrap-Up cleanup:  sudo pro detach   (run on every node before end of training)"
+                echo "  Wrap-Up cleanup:  sudo pro detach   (run on every attached node before end of training)"
             fi
 
-            if [[ -n "$cm_url" ]]; then
-                cm_user="$lab"
-                cm_pw="admingroup$((i + 1))"
-                if [[ -f "${CM_STATE_DIR}/participant-access.csv" ]]; then
-                    local csv_line=""
-                    csv_line="$(awk -F, -v u="$lab" 'NR > 1 && $1 == u {print $1 "," $2; exit}' "${CM_STATE_DIR}/participant-access.csv")"
-                    if [[ -n "$csv_line" ]]; then
-                        cm_user="${csv_line%%,*}"
-                        cm_pw="${csv_line#*,}"
+            if [[ -n "${mc_ws_map[$lab]:-}" ]] && [[ -n "$cm_url" || -n "$ls_email" || -n "$cos_ip" || -n "$maas_url" ]]; then
+                mc_idx="${mc_idx_map[$lab]:-0}"
+                sec_num=$((sec_num + 1))
+                echo ""
+                echo "----------------------------------------------------------"
+                echo "${sec_num}. Shared Classroom Services"
+                echo "----------------------------------------------------------"
+
+                if [[ -n "$cm_url" ]]; then
+                    cm_user="$lab"
+                    cm_pw="admingroup$((mc_idx + 1))"
+                    if [[ -f "${CM_STATE_DIR}/participant-access.csv" ]]; then
+                        csv_line="$(awk -F, -v u="$lab" 'NR > 1 && $1 == u {print $1 "," $2; exit}' "${CM_STATE_DIR}/participant-access.csv")"
+                        if [[ -n "$csv_line" ]]; then
+                            cm_user="${csv_line%%,*}"
+                            cm_pw="${csv_line#*,}"
+                        fi
                     fi
+                    echo "  [Cluster Manager]"
+                    echo "    Web UI:   ${cm_url}   (accept the self-signed certificate)"
+                    echo "    Login:    ${cm_user} / ${cm_pw}"
+                    echo ""
                 fi
-                echo ""
-                echo "[Cluster Manager]"
-                echo "  Web UI:   ${cm_url}   (accept the self-signed certificate)"
-                echo "  Login:    ${cm_user} / ${cm_pw}"
-            fi
 
-            if [[ -n "$ls_email" ]]; then
-                echo ""
-                echo "[Landscape (Optional Lab)]"
-                echo "  Web UI:   https://${ls_ip:-<server-ip>}/   (accept the self-signed certificate)"
-                echo "  Login:    ${ls_email} / ${ls_pw}   (shared; filter with tag:${lab})"
-                echo "  Register: sudo bash register-node.sh ${lab}"
-            fi
-
-            if [[ -n "$cos_ip" ]]; then
-                echo ""
-                echo "[COS Lite (Optional Lab)]"
-                echo "  Grafana:        http://${cos_ip}/cos-grafana"
-                echo "  Nodes view:     http://${cos_ip}${cos_dash}"
-                echo "  Login (Viewer): ${cos_viewer} / ${cos_viewer_pw}"
-                echo "  Lab ID filter:  ${lab}"
-                echo ""
-                echo "  Run on each MicroCloud member to push node metrics:"
-                echo "  sudo snap install opentelemetry-collector --channel=${COS_OTEL_COLLECTOR_CHANNEL}"
-                echo "  sudo install -d -m 0755 /etc/otelcol/config.d"
-                echo "  sudo tee /etc/otelcol/config.d/cos.yaml >/dev/null <<'OTEL_EOF'"
-                echo "  receivers:"
-                echo "    hostmetrics:"
-                echo "      collection_interval: 15s"
-                echo "      scrapers:"
-                echo "        cpu: {metrics: {system.cpu.utilization: {enabled: true}}}"
-                echo "        load: {}"
-                echo "        memory: {metrics: {system.memory.utilization: {enabled: true}}}"
-                echo "        filesystem: {metrics: {system.filesystem.utilization: {enabled: true}}}"
-                echo "        network: {}"
-                echo "  processors:"
-                echo "    batch: {}"
-                echo "  exporters:"
-                echo "    prometheusremotewrite:"
-                echo "      endpoint: \"${cos_rw}\""
-                echo "      external_labels:"
-                echo "        lab_id: \"${lab}\""
-                echo "        node: \"__NODE_NAME__\""
-                echo "  service:"
-                echo "    pipelines:"
-                echo "      metrics:"
-                echo "        receivers: [hostmetrics]"
-                echo "        processors: [batch]"
-                echo "        exporters: [prometheusremotewrite]"
-                echo "  OTEL_EOF"
-                echo "  sudo sed -i 's/^  //' /etc/otelcol/config.d/cos.yaml"
-                echo "  sudo sed -i \"s/__NODE_NAME__/\$(hostname)/g\" /etc/otelcol/config.d/cos.yaml"
-                echo "  sudo snap start --enable opentelemetry-collector"
-            fi
-
-            if [[ -n "$maas_url" && "$maas_count" =~ ^[1-9][0-9]*$ ]]; then
-                if (( maas_count >= ${#mc_labs[@]} )); then
-                    slot_idx=$((i + 1))
-                elif (( (i / 2) + 1 <= maas_count )); then
-                    slot_idx=$(( (i / 2) + 1 ))
-                else
-                    slot_idx=$(( (i % maas_count) + 1 ))
+                if [[ -n "$ls_email" ]]; then
+                    echo "  [Landscape (Optional Lab)]"
+                    echo "    Web UI:   https://${ls_ip:-<server-ip>}/   (accept the self-signed certificate)"
+                    echo "    Login:    ${ls_email} / ${ls_pw}   (shared; filter with tag:${lab})"
+                    echo "    Register: sudo bash register-node.sh ${lab}"
+                    echo ""
                 fi
-                slot="$(printf '%02d' "$slot_idx")"
-                maas_user="lab${slot}"
-                maas_pw="admingroup${slot_idx}"
-                maas_pool="lab-${slot}"
-                maas_machine="maas-lab-${slot}"
-                echo ""
-                echo "[MAAS (Optional Lab — Web UI only)]"
-                echo "  Web UI:   ${maas_url}"
-                echo "  Login:    ${maas_user} / ${maas_pw}"
-                echo "  Pool:     ${maas_pool}   (Machine: ${maas_machine})"
+
+                if [[ -n "$cos_ip" ]]; then
+                    echo "  [COS Lite (Optional Lab)]"
+                    echo "    Grafana:        http://${cos_ip}/cos-grafana"
+                    echo "    Nodes view:     http://${cos_ip}${cos_dash}"
+                    echo "    Login (Viewer): ${cos_viewer} / ${cos_viewer_pw}"
+                    echo "    Lab ID filter:  ${lab}"
+                    echo ""
+                    echo "    Run on each MicroCloud member to push node metrics:"
+                    echo "    sudo snap install opentelemetry-collector --channel=${COS_OTEL_COLLECTOR_CHANNEL}"
+                    echo "    sudo install -d -m 0755 /etc/otelcol/config.d"
+                    echo "    sudo tee /etc/otelcol/config.d/cos.yaml >/dev/null <<'OTEL_EOF'"
+                    echo "    receivers:"
+                    echo "      hostmetrics:"
+                    echo "        collection_interval: 15s"
+                    echo "        scrapers:"
+                    echo "          cpu: {metrics: {system.cpu.utilization: {enabled: true}}}"
+                    echo "          load: {}"
+                    echo "          memory: {metrics: {system.memory.utilization: {enabled: true}}}"
+                    echo "          filesystem: {metrics: {system.filesystem.utilization: {enabled: true}}}"
+                    echo "          network: {}"
+                    echo "    processors:"
+                    echo "      batch: {}"
+                    echo "    exporters:"
+                    echo "      prometheusremotewrite:"
+                    echo "        endpoint: \"${cos_rw}\""
+                    echo "        external_labels:"
+                    echo "          lab_id: \"${lab}\""
+                    echo "          node: \"__NODE_NAME__\""
+                    echo "    service:"
+                    echo "      pipelines:"
+                    echo "        metrics:"
+                    echo "          receivers: [hostmetrics]"
+                    echo "          processors: [batch]"
+                    echo "          exporters: [prometheusremotewrite]"
+                    echo "    OTEL_EOF"
+                    echo "    sudo sed -i 's/^    //' /etc/otelcol/config.d/cos.yaml"
+                    echo "    sudo sed -i \"s/__NODE_NAME__/\$(hostname)/g\" /etc/otelcol/config.d/cos.yaml"
+                    echo "    sudo snap start --enable opentelemetry-collector"
+                    echo ""
+                fi
+
+                if [[ -n "$maas_url" && "$maas_count" =~ ^[1-9][0-9]*$ ]]; then
+                    if (( maas_count >= ${#mc_labs[@]} )); then
+                        slot_idx=$((mc_idx + 1))
+                    elif (( (mc_idx / 2) + 1 <= maas_count )); then
+                        slot_idx=$(( (mc_idx / 2) + 1 ))
+                    else
+                        slot_idx=$(( (mc_idx % maas_count) + 1 ))
+                    fi
+                    slot="$(printf '%02d' "$slot_idx")"
+                    maas_user="lab${slot}"
+                    maas_pw="admingroup${slot_idx}"
+                    maas_pool="lab-${slot}"
+                    maas_machine="maas-lab-${slot}"
+                    echo "  [MAAS (Optional Lab — Web UI only)]"
+                    echo "    Web UI:   ${maas_url}"
+                    echo "    Login:    ${maas_user} / ${maas_pw}"
+                    echo "    Pool:     ${maas_pool}   (Machine: ${maas_machine})"
+                fi
             fi
         } > "$card"
         chmod 600 "$card"
@@ -723,6 +906,8 @@ training_bundle_install() {
     BATCH_RESERVED_MEMORY_MIB=0
     BATCH_RESERVED_MGMT_IPS=0
 
+    pkg_cache_auto_prepare_batch "training" "microcloud"
+
     if (( TB_USE_MAAS )); then
         log_info "Step: Installing or checking MAAS (training profile, ${TB_MAAS_COUNT} machines)..."
         SKIP_RESOURCE_PROMPT=1 MAAS_PROFILE=training MAAS_TARGET_COUNT="$TB_MAAS_COUNT" MAAS_COUNT_OVERRIDDEN=1 \
@@ -746,11 +931,13 @@ training_bundle_install() {
     run_batch_deployments || return 1
 
     tb_write_access_cards || log_warn "Could not generate participant access cards."
-    lab_overview || log_warn "Could not show the lab overview. Run menu option 7 to retry."
+    lab_overview || log_warn "Could not show the lab overview. Run menu 13 > Environment details to retry."
 
     print_section "Training Environment Ready"
-    print_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
-    print_kv "Participant cards" "$TRAINING_CARDS_DIR"
+    ui_card_open "Classroom Access Files" "${TB_LAB_COUNT} labs ready"
+    ui_card_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
+    ui_card_kv "Participant cards" "$TRAINING_CARDS_DIR"
+    ui_card_close
     log_success "Complete training environment is ready."
 }
 
@@ -797,7 +984,7 @@ EOF
     fi
 }
 
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" && -z "${LAB_ORCHESTRATOR_SOURCED:-}" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     cd "$SCRIPT_DIR" || exit 1
     # shellcheck source=../orchestrate.sh

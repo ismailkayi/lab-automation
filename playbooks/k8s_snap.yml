@@ -25,6 +25,10 @@
     - name: Install Canonical K8s snap if missing
       # The channel comes from versions.env through orchestrate.sh.
       command: snap install k8s --channel={{ k8s_channel }} --classic
+      register: k8s_snap_install
+      retries: 5
+      delay: 15
+      until: k8s_snap_install.rc == 0
       when: snap_check_k8s.rc != 0
       changed_when: true
 

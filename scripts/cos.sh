@@ -61,11 +61,11 @@ cos_owned() {
     if [[ -n "$expected" ]]; then
         [[ "$owner" == "$expected" ]] && return 0
         if [[ "$owner" == "cos-demo" && "$expected" == "cos-training" ]]; then
-            log_warn "${name} belongs to the COS demo profile; destroy it from menu 8 before installing the training profile."
+            log_warn "${name} belongs to the COS demo profile; destroy it from menu 13 before installing the training profile."
             return 1
         fi
         if [[ "$owner" == "cos-training" && "$expected" == "cos-demo" ]]; then
-            log_warn "${name} belongs to the COS training profile; destroy it from menu 8 before installing the demo profile."
+            log_warn "${name} belongs to the COS training profile; destroy it from menu 13 before installing the demo profile."
             return 1
         fi
         log_warn "${name} is not owned by the COS ${PROFILE:-demo}; refusing to change it."
@@ -99,7 +99,7 @@ cos_read_profile() {
     if [[ -f "$COS_SETTINGS" ]]; then
         saved="$(cos_saved_profile)" || return 1
         if [[ -n "${COS_PROFILE:-}" && "$COS_PROFILE" != "$saved" ]]; then
-            log_warn "COS Lite is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${COS_PROFILE}'."
+            log_warn "COS Lite is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${COS_PROFILE}'."
             return 1
         fi
         COS_PROFILE="$saved"
@@ -165,13 +165,13 @@ cos_prepare_settings() {
     if [[ -f "$COS_SETTINGS" ]]; then
         saved="$(cos_saved_profile)" || return 1
         if [[ -n "${COS_PROFILE:-}" && "$COS_PROFILE" != "$saved" ]]; then
-            log_warn "COS Lite is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${COS_PROFILE}'."
+            log_warn "COS Lite is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${COS_PROFILE}'."
             return 1
         fi
         return 0
     fi
     if [[ "$profile" == "training" && -d "${COS_STATE_DIR}/host-config" ]]; then
-        log_warn "Saved COS demo host-config records exist; destroy COS from menu 8 before installing the training profile."
+        log_warn "Saved COS demo host-config records exist; destroy COS from menu 13 before installing the training profile."
         return 1
     fi
     subnet="$(cm_pick_subnet_prefix)" || { log_warn "Could not choose a free subnet for ${COS_NETWORK}."; return 1; }
@@ -453,38 +453,42 @@ cos_check_web() {
 cos_print_access() {
     if [[ "${PROFILE:-demo}" == "training" ]]; then
         print_section "COS Lite training"
-        print_kv "Catalogue" "http://${COS_IP}/cos-catalogue"
-        print_kv "Grafana" "http://${COS_IP}/cos-grafana"
-        print_kv "Instructor login" "admin / ${GRAFANA_PASSWORD}"
-        print_kv "Participant login" "${TRAINING_USER:-training} / ${TRAINING_PASSWORD} (Viewer)"
-        print_kv "Node dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
-        print_kv "Remote write" "${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
-        print_kv "Collector snap" "sudo snap install opentelemetry-collector --channel=${COS_OTEL_COLLECTOR_CHANNEL}"
-        print_kv "Collector template" "$COS_COLLECTOR_CONFIG"
-        print_kv "Participant guide" "$COS_PARTICIPANT_GUIDE"
-        print_kv "Host LXD" "untouched (no automatic host metrics or Loki configuration)"
-        print_kv "Access" "Browsers on this host only; remote browsers need a route to ${SUBNET_PREFIX}.0/24."
+        ui_card_open "COS Lite" "training · RUNNING"
+        ui_card_kv "Catalogue" "http://${COS_IP}/cos-catalogue"
+        ui_card_kv "Grafana" "http://${COS_IP}/cos-grafana"
+        ui_card_kv "Instructor login" "admin / ${GRAFANA_PASSWORD}"
+        ui_card_kv "Participant login" "${TRAINING_USER:-training} / ${TRAINING_PASSWORD} (Viewer)"
+        ui_card_kv "Node dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
+        ui_card_kv "Remote write" "${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
+        ui_card_kv "Collector snap" "sudo snap install opentelemetry-collector --channel=${COS_OTEL_COLLECTOR_CHANNEL}"
+        ui_card_kv "Collector template" "$COS_COLLECTOR_CONFIG"
+        ui_card_kv "Participant guide" "$COS_PARTICIPANT_GUIDE"
+        ui_card_kv "Host LXD" "untouched (no automatic host metrics or Loki configuration)"
+        ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
+        ui_card_close
         return 0
     fi
     print_section "COS Lite demo"
-    print_kv "Catalogue" "http://${COS_IP}/cos-catalogue"
-    print_kv "Grafana" "http://${COS_IP}/cos-grafana"
-    print_kv "Grafana login" "admin / ${GRAFANA_PASSWORD}"
-    print_kv "LXD dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
-    print_kv "Prometheus" "http://${COS_IP}/cos-prometheus-0"
-    print_kv "Alertmanager" "http://${COS_IP}/cos-alertmanager"
-    print_kv "Monitored" "this host's LXD: metrics from $(cos_metrics_address), events to Loki"
-    print_kv "Access" "Browsers on this host only; remote browsers need a route to ${SUBNET_PREFIX}.0/24."
+    ui_card_open "COS Lite" "demo · RUNNING"
+    ui_card_kv "Catalogue" "http://${COS_IP}/cos-catalogue"
+    ui_card_kv "Grafana" "http://${COS_IP}/cos-grafana"
+    ui_card_kv "Grafana login" "admin / ${GRAFANA_PASSWORD}"
+    ui_card_kv "LXD dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
+    ui_card_kv "Prometheus" "http://${COS_IP}/cos-prometheus-0"
+    ui_card_kv "Alertmanager" "http://${COS_IP}/cos-alertmanager"
+    ui_card_kv "Monitored" "this host's LXD: metrics from $(cos_metrics_address), events to Loki"
+    ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
+    ui_card_close
 }
 
 cos_install() {
     local rc=0 already_configured=false
     if [[ ! -f "$COS_SETTINGS" ]] && cos_lxc info "local:${COS_VM}" >/dev/null 2>&1; then
-        log_warn "${COS_VM} exists but its saved settings are missing; destroy it from menu 8 first."
+        log_warn "${COS_VM} exists but its saved settings are missing; destroy it from menu 13 first."
         return 1
     fi
     if [[ ! -f "$COS_SETTINGS" ]] && cos_lxc network show "local:${COS_NETWORK}" >/dev/null 2>&1; then
-        log_warn "${COS_NETWORK} exists but saved COS settings are missing; destroy it from menu 8 first."
+        log_warn "${COS_NETWORK} exists but saved COS settings are missing; destroy it from menu 13 first."
         return 1
     fi
     cos_validate_sizing || return 1
@@ -495,7 +499,7 @@ cos_install() {
     fi
     (( rc == 0 )) || return 1
     if [[ "$already_configured" == "true" ]]; then
-        log_info "Using saved COS Lite profile: ${COS_PROFILE} (destroy from menu 8 to switch profiles)."
+        log_info "Using saved COS Lite profile: ${COS_PROFILE} (destroy from menu 13 to switch profiles)."
     fi
     cos_prepare_settings || return 1
     # shellcheck source=/dev/null

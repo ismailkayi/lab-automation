@@ -43,6 +43,10 @@
 
     - name: Install juju snap on controller if missing
       command: "snap install juju --channel={{ juju_channel }}"
+      register: juju_snap_install
+      retries: 5
+      delay: 15
+      until: juju_snap_install.rc == 0
       when: juju_snap_check.rc != 0
       changed_when: true
       become: true
@@ -125,6 +129,10 @@
         juju bootstrap
         manual/ubuntu@{{ juju_controller_ip }}
         {{ juju_controller }}
+      register: juju_bootstrap_result
+      retries: 3
+      delay: 20
+      until: juju_bootstrap_result.rc == 0
       when: >
         juju_ctrl_check.rc != 0 or
         juju_controller not in (juju_ctrl_check.stdout | default(''))
@@ -254,6 +262,10 @@
         -n {{ juju_cp_machine_ids | length }}
         --to {{ juju_cp_machine_ids | join(',') }}
         -m {{ juju_controller }}:{{ juju_model }}
+      register: juju_k8s_deploy_res
+      retries: 3
+      delay: 15
+      until: juju_k8s_deploy_res.rc == 0
       when: juju_k8s_deploy_required
       changed_when: true
 
@@ -267,6 +279,10 @@
         -n {{ juju_worker_machine_ids | length }}
         --to {{ juju_worker_machine_ids | join(',') }}
         -m {{ juju_controller }}:{{ juju_model }}
+      register: juju_k8s_worker_deploy_res
+      retries: 3
+      delay: 15
+      until: juju_k8s_worker_deploy_res.rc == 0
       when: juju_k8s_worker_deploy_required
       changed_when: true
 

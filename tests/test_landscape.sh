@@ -555,7 +555,7 @@ PY
     if output="$(LANDSCAPE_PROFILE=demo landscape_read_profile 2>&1)"; then
         fail "Switching profiles without destroy must be refused"
     fi
-    assert_contains "$output" "destroy it from menu 8"
+    assert_contains "$output" "destroy it from menu 13"
 
     # Infrastructure uses landscape-training and refuses a demo-owned VM (and vice versa).
     # shellcheck source=/dev/null

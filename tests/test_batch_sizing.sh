@@ -71,8 +71,8 @@ assert_equal "4" "$BATCH_CPU_OVERCOMMIT_LIMIT" "internal CPU ceiling"
 assert_equal "96 524288 384 455902 0 0" "$(get_batch_capacity)" "empty-host capacity"
 assert_equal "32 37991" "$(get_batch_sizing_budget)" "per-lab CPU/RAM budgets"
 
-mock_instances=$'foreign-node\nstudent01-microcloud-node-1'
-assert_equal "4 2048" "$(get_existing_lxd_commitments)" "foreign and resumed allocations"
+mock_instances=$'foreign-node,RUNNING\nstopped-node,STOPPED\nfrozen-node,FROZEN\nstudent01-microcloud-node-1,RUNNING'
+assert_equal "4 2048" "$(get_existing_lxd_commitments)" "stopped/frozen instances excluded; running foreign counted"
 mock_list_failure=true
 expect_failure "Could not list existing LXD instances" get_batch_capacity
 mock_list_failure=false
@@ -254,15 +254,15 @@ mock_main_environment() {
 export REPO_ROOT
 export -f mock_main_environment
 expect_failure "Cancelled." env TERM=xterm bash -c 'source "$REPO_ROOT/orchestrate.sh"; mock_main_environment; main' \
-    <<< $'4\n1\n2\n12\nautostudent\n3\n1\nbalanced\nno'
+    <<< $'5\n1\n2\n12\nautostudent\n3\n1\nbalanced\nno'
 grep -q 'autostudent12.*new' "$TEST_LOG" || fail "batch name must follow count without a CPU ratio input"
 grep -q 'CPU commit ceiling.*384 vCPU (4:1 internal limit)' "$TEST_LOG" \
     || fail "interactive batch must use the automatic ceiling"
 grep -q 'Requested CPU.*288 vCPU' "$TEST_LOG" || fail "interactive MicroCloud recommendations must fit 12 labs"
 expect_failure "Cancelled." env TERM=xterm bash -c 'source "$REPO_ROOT/orchestrate.sh"; mock_main_environment; main' \
-    <<< $'5\n1\n2\n12\nautosnap\n3\n1\nbalanced\nno'
+    <<< $'6\n1\n2\n12\nautosnap\n3\n1\nbalanced\nno'
 expect_failure "Cancelled." env TERM=xterm bash -c 'source "$REPO_ROOT/orchestrate.sh"; mock_main_environment; main' \
-    <<< $'6\n1\n2\n12\nautojuju\n1\n1\nbalanced\nno'
+    <<< $'7\n1\n2\n12\nautojuju\n1\n1\nbalanced\nno'
 grep -q 'Juju controller per lab.*already reserved' "$TEST_LOG" \
     || fail "interactive Juju sizing must include controller capacity"
 

@@ -146,19 +146,38 @@ done
 
 # Every key is used somewhere, and no script keeps its own copy of a value.
 for key in "${real_keys[@]}"; do
-    if ! grep -qw -- "$key" "${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}"/scripts/*.sh &&
+    if ! grep -qw -- "$key" "${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}/prep_host.sh" "${REPO_ROOT}"/scripts/*.sh &&
         ! grep -qw -- "${key,,}" "${REPO_ROOT}"/playbooks/*.yml; then
         fail "${key} is defined in versions.env but nothing uses it"
     fi
-    if grep -nE "(^|[[:space:];])${key}=|\\\$\\{${key}:-" "${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}"/scripts/*.sh; then
+    if grep -nE "(^|[[:space:];])${key}=|\\\$\\{${key}:-" "${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}/prep_host.sh" "${REPO_ROOT}"/scripts/*.sh; then
         fail "${key} must only be set in versions.env"
     fi
 done
-code=("${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}"/scripts/*.sh "${REPO_ROOT}"/playbooks/*.yml "${REPO_ROOT}/main.tf")
+code=("${REPO_ROOT}/orchestrate.sh" "${REPO_ROOT}/prep_host.sh" "${REPO_ROOT}"/scripts/*.sh "${REPO_ROOT}"/playbooks/*.yml "${REPO_ROOT}/main.tf")
 if grep -nE '(^|[^A-Za-z0-9_.-])[A-Za-z0-9.-]+/(stable|candidate|beta|edge)\b|ubuntu:[0-9]' "${code[@]}" |
     grep -vE ':[0-9]+:[[:space:]]*#'; then
     fail "Channels and images belong in versions.env, not in the scripts"
 fi
+
+# prep_host.sh loads HOST_LXD_CHANNEL and HOST_OPENTOFU_CHANNEL from versions.env and honors overrides.
+(
+    # shellcheck source=../prep_host.sh
+    source "${REPO_ROOT}/prep_host.sh"
+    unset HOST_LXD_CHANNEL HOST_OPENTOFU_CHANNEL
+    load_host_versions "${REPO_ROOT}/versions.env"
+    [[ -n "${HOST_LXD_CHANNEL:-}" && -n "${HOST_OPENTOFU_CHANNEL:-}" ]] ||
+        fail "prep_host.sh must load HOST_LXD_CHANNEL and HOST_OPENTOFU_CHANNEL"
+    export HOST_LXD_CHANNEL="5.21/stable"
+    load_host_versions "${REPO_ROOT}/versions.env"
+    [[ "$HOST_LXD_CHANNEL" == "5.21/stable" ]] ||
+        fail "prep_host.sh must honor exported HOST_LXD_CHANNEL override"
+)
+
+# All three Ansible playbooks retry transient Snap Store download failures.
+for pb in "${REPO_ROOT}"/playbooks/*.yml; do
+    grep -q 'retries:' "$pb" || fail "$(basename "$pb") must configure retries on network downloads"
+done
 
 # Cluster Manager has no test file of its own, so its version handling is checked here.
 (

@@ -17,10 +17,12 @@ infrastructure-only training environment.
 For instructor demonstrations and shared classroom environments, the project
 also deploys:
 
-- **MicroCloud Cluster Manager** (with Keycloak OIDC accounts)
-- **Landscape**, **COS Lite**, and **MAAS** (each in `demo` or `training` mode)
-- **One-step classroom setup (menu 13)** combining MicroCloud training labs,
-  shared services, and per-participant access cards
+- **MicroCloud Cluster Manager**, **Landscape**, **COS Lite**, and **MAAS**
+  (each in `demo` or `training` mode)
+- **MicroCloud 2-Site DR Demo** (`sitea` + `siteb` with live replication and
+  optional Cluster Manager enrollment)
+- **One-step classroom bundle (menu 8)** combining MicroCloud training labs,
+  shared services, automatic download caching, and per-participant access cards
 
 > [!IMPORTANT]
 > This project is intended for labs, demonstrations, learning, and functional
@@ -42,12 +44,12 @@ also deploys:
 - [Deploy MicroCloud](#deploy-microcloud)
 - [Deploy Canonical Kubernetes (Snap)](#deploy-canonical-kubernetes-snap)
 - [Deploy Canonical Kubernetes (Juju)](#deploy-canonical-kubernetes-juju)
-- [Instructor Cluster Manager Service](#instructor-cluster-manager-service)
+- [Cluster Manager (Demo and Training)](#cluster-manager-demo-and-training)
 - [Landscape (Demo and Training)](#landscape-demo-and-training)
 - [COS Lite (Demo and Training)](#cos-lite-demo-and-training)
 - [MAAS (Demo and Training)](#maas-demo-and-training)
-- [MicroCloud Training + Shared Services](#microcloud-training--shared-services)
-- [Lab Overview](#lab-overview)
+- [MicroCloud Classroom Bundle (Menu 8)](#microcloud-classroom-bundle-menu-8)
+- [Environment Management (Menu 13)](#environment-management-menu-13)
 - [Manage Existing Labs](#manage-existing-labs)
 - [Access a Lab](#access-a-lab)
 - [Safety and Operational Behavior](#safety-and-operational-behavior)
@@ -269,40 +271,40 @@ chmod +x orchestrate.sh
 The main menu is grouped by purpose:
 
 ```text
-FULL LAB DEPLOYMENTS
+══ AUTOMATED DEPLOYMENTS (READY TO USE) ════════════════════════════════════
   1) MicroCloud (automated deployment)
-  2) Canonical K8s - Snap (automated deployment)
-  3) Canonical K8s - Juju (automated deployment)
+  2) MicroCloud 2-Site DR Demo (sitea + siteb, optional Cluster Manager)
+  3) Canonical K8s - Snap (automated deployment)
+  4) Canonical K8s - Juju (automated deployment)
 
-TRAINING LABS - INFRASTRUCTURE ONLY
-  4) MicroCloud Training
-  5) Canonical K8s - Snap Training
-  6) Canonical K8s - Juju Training
+══ TRAINING LABS (INFRASTRUCTURE ONLY) ═════════════════════════════════════
+  5) MicroCloud Training
+  6) Canonical K8s - Snap Training
+  7) Canonical K8s - Juju Training
+  8) MicroCloud Classroom Bundle (labs + shared services in one step)
 
-ENVIRONMENT MANAGEMENT
-  7) Lab overview (nodes, uplink values, logins)
-  8) Destroy Environments
-
-INSTRUCTOR SERVICES
-  9) Cluster Manager (central view of MicroClouds; participant accounts)
+══ SHARED & DEMO SERVICES ══════════════════════════════════════════════════
+  9) Cluster Manager (demo or training)
  10) Landscape 26.04 (demo or training)
  11) COS Lite (Grafana, Prometheus, Loki; demo or training)
  12) MAAS 3.8 (demo or training)
 
-COMPLETE TRAINING ENVIRONMENT
- 13) MicroCloud Training + Shared Services (one-step setup & access cards)
+══ ENVIRONMENT MANAGEMENT ══════════════════════════════════════════════════
+ 13) Manage Environments (overview, progress, start/stop, reset demos, destroy)
 
   0) Exit
 ```
 
-Options 1-6 create the participant labs. Options 9-12 run shared services in
-separate VMs on the lab host (`demo` mode for instructor walkthroughs or
-`training` mode for optional participant labs) and are removed with
-**8) Destroy Environments**. Option **13** deploys participant MicroCloud
-training labs together with selected shared services in one unattended run and
-writes per-participant access cards; **7) Lab overview** lists services and
-participant labs in separate sections. The version numbers in the menu come from
-`versions.env`.
+Options **1-4** deploy ready-to-use automated clusters and demos (including the
+turnkey **2-Site MicroCloud DR Demo**). Options **5-7** create infrastructure-only
+participant training labs, and option **8** deploys participant MicroCloud
+training labs together with selected shared services in one unattended run.
+Options **9-12** deploy shared services in separate VMs (`demo` mode for
+instructor walkthroughs or `training` mode for classroom labs). Option **13)
+Manage Environments** is the single management hub for environment details &
+logins, live student progress, start/stop power control, demo reset, access-card
+regeneration, host preflight checks, and environment teardown. The version
+numbers in the menu come from `versions.env`.
 
 Type a number and press Enter. When an action finishes, or is cancelled, its
 output stays on screen until you press Enter; the menu then appears again, so
@@ -347,6 +349,19 @@ Training labs intentionally leave product installation to the participant:
   cluster bootstrap to the participant.
 - **Canonical Kubernetes Juju Training** leaves Juju installation, controller
   bootstrap, and application deployment to the participant.
+
+Every training deployment (**menus 5, 6, 7, and 8**) automatically writes or
+updates per-participant access cards under
+`~/.local/state/lab-automation/training-access/cards/<lab>.txt` (mode `0600`)
+and an instructor-only `instructor-summary.txt`. When a participant has both
+MicroCloud and Kubernetes training labs (for example in a 7-day class where
+Kubernetes labs are added later with the same `student01..NN` base name), all of
+that participant's labs are combined into one structured card. Refresh cards at
+any time with:
+
+```bash
+./orchestrate.sh --cards [--pro-tokens ~/pro-tokens.txt] [--host-address <HOST_IP>]
+```
 
 Full and training labs use separate OpenTofu workspaces. The same short name
 can therefore be used once for a full lab and once for a training lab.
@@ -478,17 +493,19 @@ Labs are created **sequentially**, not in parallel. Sequential deployment
 reduces load on the LXD storage pool, image server, Snap Store, and package
 repositories.
 
-The batch stops at the first failure and prints a status for every lab:
+If a lab fails during a batch run, the orchestrator records it as `FAILED` and
+**continues** deploying the remaining labs so an unattended batch finishes every
+healthy environment:
 
 ```text
 student01   SUCCESS
 student02   SUCCESS
 student03   FAILED
-student04   NOT STARTED
+student04   SUCCESS
 ```
 
-To resume, run the same scenario and enter the same batch count, base name,
-topology, network mode, and sizing. Existing compatible workspaces are
+To retry failed labs, run the same scenario and enter the same batch count, base
+name, topology, network mode, and sizing. Existing compatible workspaces are
 reconciled, and missing resources or product configuration are retried.
 If other host allocations have changed, automatic profile suggestions can also
 change; use `custom` with the original values when resuming existing labs.
@@ -686,17 +703,28 @@ addresses, and web UI links on port `8443`.
 
 ![MicroCloud deployment summary](docs/images/microcloud-status.png)
 
-### Change an existing MicroCloud lab
+### Scale out or rebuild an existing MicroCloud lab
 
-MicroCloud node count and network mode are creation-time choices. To change
-either value:
+You can **add nodes in place** to an existing MicroCloud lab without recreating
+existing nodes:
 
-1. select the existing lab;
-2. choose **Rebuild**;
-3. confirm destruction;
-4. choose the new topology during redeployment.
+1. select **MicroCloud** (full) or **MicroCloud Training**;
+2. choose **Manage an existing lab** and pick the lab;
+3. choose **1) Add nodes / reconcile in place** and enter the new total node
+   count (`>=` current, default `current + 1`).
 
-A rebuild permanently deletes the existing lab before creating it again.
+Existing per-node CPU, RAM, disk sizes, and network layout are preserved:
+
+- In **full mode**, OpenTofu provisions the new VM(s) and disks, and Ansible
+  installs the snaps and runs a non-interactive MicroCloud scale-out preseed so
+  new member(s) and their Ceph disks join the cluster automatically.
+- In **training mode**, OpenTofu prepares only the new VM(s), NICs, and Ceph /
+  local disks and verifies SSH access; the participant installs the snaps and
+  runs `microcloud add` / `microcloud join`.
+
+Shrinking node count or switching between two-NIC and four-NIC layouts requires
+**2) Rebuild**, which permanently deletes the existing lab before creating it
+again.
 
 ## Deploy Canonical Kubernetes (Snap)
 
@@ -737,7 +765,7 @@ The Snap scenario supports in-place expansion:
 
 1. select **Manage an existing lab**;
 2. choose the lab;
-3. choose **Add**;
+3. choose **1) Add nodes / reconcile in place**;
 4. enter target node counts greater than or equal to the current counts.
 
 Shrinking in place is not supported. Choose **Rebuild** to reduce the number of
@@ -794,12 +822,17 @@ The Juju scenario supports in-place expansion:
 Existing node sizing is preserved, and new machines are reconciled into the
 Juju model. Shrinking in place is not supported; use **Rebuild** instead.
 
-## Instructor Cluster Manager Service
+## Cluster Manager (Demo and Training)
 
 Menu option **9) Cluster Manager** installs one shared MicroCloud Cluster
-Manager per lab host. Every participant gets a separate account, and all
-participants can see and manage every cluster registered on that host.
-Participants create their own join token in the UI.
+Manager per host. On first install, option 9 asks which profile to set up:
+
+- **1) Demo**: creates an instructor-only login (`0` student accounts) for
+  fleet/DR demonstrations, with one-click enrollment of any full MicroCloud lab
+  on the host.
+- **2) Training** (default): creates dedicated Keycloak OIDC accounts
+  (`student01..NN`) so every participant can log in, see all clusters registered
+  on that host, and generate their own join token in the UI.
 
 > [!WARNING]
 > Keycloak runs over **HTTP** and participant passwords are deliberately
@@ -840,8 +873,8 @@ their browser, because login redirects to Keycloak. Route the service subnet
 through the same tunnel or VPN used for the labs. MicroCloud nodes on the same
 host reach the Connector through the host.
 
-**Destroy Cluster Manager service** (or **8) Destroy Environments > Cluster
-Manager**) deletes only the VM, the bridge and the stored credentials.
+Removing **Cluster Manager** via **13) Manage Environments > 7) Destroy
+environments** deletes only the VM, the bridge and the stored credentials.
 
 ## Landscape (Demo and Training)
 
@@ -858,8 +891,9 @@ dedicated VM. On first install, option 10 asks which profile to set up:
 
 Only one profile can be installed on a host at a time. Rerunning option 10
 reuses the saved profile and resumes an interrupted setup; to switch profiles,
-remove the existing installation first with **8) Destroy Environments**. Other
-instances such as `landscape-2604` are not touched.
+remove the existing installation first with **13) Manage Environments > 7)
+Destroy environments**. Other instances such as `landscape-2604` are not
+touched.
 
 | Component | Instance | Default resources |
 | --- | --- | --- |
@@ -928,7 +962,8 @@ instances such as `landscape-2604` are not touched.
   Landscape Fleet Management").
 
 Open the **`https://<server-IP>/` URL** printed at the end of installation or in
-**7) Lab overview**, and accept the server's self-signed certificate.
+**13) Manage Environments > 1) Environment details**, and accept the server's
+self-signed certificate.
 The server's DHCP address is reserved so that this URL survives restarts.
 No browser-side hosts entry or sudo is needed; `landscape.demo.internal` is
 only used internally by registered clients. Landscape's root URL is also set to
@@ -958,7 +993,8 @@ in one dedicated VM. On first install, option 11 asks which profile to set up:
 
 Only one profile can be installed on a host at a time. Rerunning option 11
 reuses the saved profile and resumes an interrupted setup; to switch profiles,
-remove the existing installation first with **8) Destroy Environments**.
+remove the existing installation first with **13) Manage Environments > 7)
+Destroy environments**.
 
 | Component | Instance | Default resources |
 | --- | --- | --- |
@@ -1031,9 +1067,9 @@ show the change in the instance panels and in the Loki event panels.
   the COS bridge subnet can push metrics. Keep the subnet on the private lab
   network/VPN.
 
-The summary at the end, and **7) Lab overview**, show the Catalogue, Grafana
-(`admin` login, plus the `training` Viewer login and remote-write URL in
-training mode) and dashboard URLs under `http://<subnet>.200/`. Browsers on
+The summary at the end, and **13) Manage Environments > 1) Environment
+details**, show the Catalogue, Grafana (`admin` login, plus the `training`
+Viewer login and remote-write URL in training mode) and dashboard URLs under `http://<subnet>.200/`. Browsers on
 this host can open them directly; browsers on other machines need a route to
 the COS bridge subnet.
 
@@ -1056,7 +1092,8 @@ which profile to set up:
 
 Only one profile can be installed on a host at a time. Rerunning option 12
 reuses the saved profile and resumes an interrupted setup; to switch profiles,
-remove the existing installation first with **8) Destroy Environments**.
+remove the existing installation first with **13) Manage Environments > 7)
+Destroy environments**.
 
 | Component | Instance | Default resources |
 | --- | --- | --- |
@@ -1131,8 +1168,9 @@ Demo flow:
   documented in the training document and lab answer key ("Optional Lab: MAAS
   Bare-Metal Provisioning").
 
-The summary at the end, and **7) Lab overview**, show the web UI address and
-the `admin` login with its generated password. The web UI uses plain HTTP;
+The summary at the end, and **13) Manage Environments > 1) Environment
+details**, show the web UI address and the `admin` login with its generated
+password. The web UI uses plain HTTP;
 browsers on this host can open it directly, and browsers on other machines need
 a route to the `lab-maasbr0` subnet. For the CLI, run
 `lxc exec lab-maas -- bash`; the profile `admin` is already logged in.
@@ -1149,10 +1187,10 @@ State: `~/.local/state/lab-automation/maas/` (`settings.env`, `access.env`,
 `setup.log`, plus `participant-access.csv` and `participant-instructions.txt`
 in training mode).
 
-## MicroCloud Training + Shared Services
+## MicroCloud Classroom Bundle (Menu 8)
 
-Select **13) MicroCloud Training + Shared Services** to deploy a complete
-classroom environment on one host in a single unattended run:
+Select **8) MicroCloud Classroom Bundle** to deploy a complete classroom
+environment on one host in a single unattended run:
 
 1. Collects all choices up front (~60 seconds): participant base name, number
    of participant labs, MicroCloud nodes per lab, shared services (all four or
@@ -1181,28 +1219,50 @@ setting a public host IP, or embedding Ubuntu Pro tokens from a private
 1-token-per-line file), run:
 
 ```bash
-./scripts/training_bundle.sh --cards [--pro-tokens ~/pro-tokens.txt] [--host-address <HOST_IP>]
+./orchestrate.sh --cards [--pro-tokens ~/pro-tokens.txt] [--host-address <HOST_IP>]
 ```
 
-## Lab Overview
+## Environment Management (Menu 13)
 
-Menu option **7) Lab overview** separates instructor services, participant labs
-and the CSV export into clearly labelled sections. Each service has its own
-block with state, URLs and access details on separate lines. Each lab on the
-host (MicroCloud, Canonical K8s Snap and Juju, training and full) has a heading
-and a node table with **NODE**, **STATE** and **MANAGEMENT IP** columns.
-For MicroCloud labs it also prints:
+Menu option **13) Manage Environments** brings all day-to-day inspection,
+power, reset, card, preflight, and teardown actions into one submenu:
 
-- the OVN uplink values to enter in `microcloud init` (gateway, address range,
-  DNS);
-- the forward range to set as `UPLINK ipv4.routes` after `microcloud init`,
-  which network forwards and load balancers need;
-- the DR partner (consecutive training labs form a pair: `01` with `02`, `03`
-  with `04`; a last odd lab is paired with the instructor).
+```text
+1) Environment details & access (nodes, OVN uplinks, service logins, CSV)
+2) Student lab status & progress (cluster health, joined nodes, OVN, Ubuntu Pro)
+3) Start / Stop environments (per-lab, prefix, service or all)
+4) Reset demo environments (restore MAAS, COS, Landscape & DR demos)
+5) Regenerate participant access cards (SSH tunnels & optional Pro tokens)
+6) Host & network preflight check (KVM, LXD, firewall & allowlist)
+7) Destroy environments (single, prefix 'p', or destroy ALL 'a')
+0) Back to the main menu
+```
 
-OVN setup values and post-init forward routes appear in separate blocks, so
-they can be copied without picking values out of a long sentence. The output
-uses plain text and preserves complete URLs and addresses when redirected.
+### Environment Details & Student Progress
+
+1. **Environment details & access** (also shown automatically after MicroCloud
+   deployments): displays a top-level summary followed by structured cards for
+   each **installed** shared/demo service (collapsing uninstalled services into
+   a single summary line), each participant lab, and the CSV/access-card export
+   paths. Every lab card shows its node table (**NODE**, **STATE**, **MANAGEMENT
+   IP**), plus OVN uplink values (`microcloud init`), `UPLINK ipv4.routes`, and
+   DR partner pairings (`01`↔`02`, `03`↔`04`, odd lab with `instructor`) for
+   MicroCloud labs.
+
+![Environment details and access](docs/images/lab-overview.png)
+
+2. **Student lab status & progress** (also available directly via
+   `./orchestrate.sh --progress`): probes all participant labs in parallel and
+   prints a live readiness card with VM counts, MicroCloud/Kubernetes cluster
+   health and joined member counts, OVN uplink/workload summary, and how many
+   VMs are currently attached to Ubuntu Pro (useful both after self-paced labs
+   and at Wrap-Up to verify `sudo pro detach`).
+
+![Student lab status and progress](docs/images/student-progress.png)
+
+Interactive terminal sessions highlight running/stopped states and URLs, while
+redirected output automatically switches to plain text and preserves complete
+URLs and addresses within 80 columns.
 
 The Cluster Manager section shows the address, the state of its VM, the
 instructor and Keycloak administrator logins and the number of participant
@@ -1216,9 +1276,9 @@ The lab rows (excluding instructor services) are also written to a CSV:
 ~/.local/state/lab-automation/lab-overview/all-labs.csv
 ```
 
-When per-participant access cards have been generated (by menu 13 or
-`./scripts/training_bundle.sh --cards`), the **Export** section also prints
-their directory (`~/.local/state/lab-automation/training-access/cards`).
+When per-participant access cards have been generated (by training menus **5-8**
+or `./orchestrate.sh --cards`), the **Export** section also prints their
+directory (`~/.local/state/lab-automation/training-access/cards`).
 
 The overview is also shown at the end of every MicroCloud deployment.
 
@@ -1232,12 +1292,12 @@ When labs already exist for the selected scenario, the orchestrator offers:
 0) Cancel
 ```
 
-Available actions depend on the product:
+All three lab products use the same numbered management actions:
 
 | Product | Available actions |
 | --- | --- |
-| MicroCloud | Rebuild, delete, cancel |
-| Kubernetes Snap | Add, rebuild, cancel |
+| MicroCloud | Add / reconcile in place, rebuild, delete, cancel |
+| Kubernetes Snap | Add / reconcile in place, rebuild, delete, cancel |
 | Kubernetes Juju | Update in place, rebuild, delete, cancel |
 
 ### Rebuild
@@ -1250,12 +1310,75 @@ Rebuild destroys the selected lab and creates it again. Use it to:
 
 All data stored in the lab is permanently deleted.
 
+### MicroCloud 2-Site DR Demo (Menu 2) & Demo Reset
+
+Select **2) MicroCloud 2-Site DR Demo** under Automated Deployments for turnkey
+pre-sales and instructor DR demonstrations:
+
+- **2-Site MicroCloud DR Demo (`sitea` + `siteb`):** deploys two 3-node
+  MicroCloud clusters (`sitea_microcloud` and `siteb_microcloud`), configures a
+  bidirectional cluster link (`dr-link`), creates the replicated project
+  `dr-demo` (`leader` on `sitea`, `standby` on `siteb`), launches a live
+  timestamp workload (`dr-app` + custom Ceph volume `appdata`), configures the
+  `to-site-b` replicator on a **5-minute cron schedule (`schedule=*/5 * * * *`)**
+  for all instances (VMs and containers) and custom volumes in `dr-demo`, runs
+  an immediate initial sync, and writes a step-by-step live switchover/failover
+  walkthrough to `~/.local/state/lab-automation/dr-demo/walkthrough.txt`.
+- **2-Site MicroCloud DR + Cluster Manager Demo:** deploys or reuses Cluster
+  Manager in `demo` profile (`0` student accounts) and automatically enrolls
+  both `sitea` and `siteb` via Juju's `enroll-cluster` action so both DR sites
+  appear side-by-side in Cluster Manager immediately.
+- **Reset Demo Environments (`13) Manage Environments > 4) Reset demo
+  environments` or `./orchestrate.sh --reset-demos`):** restores installed
+  `demo`-profile environments to their clean initial state without deleting VMs
+  or touching any `training` labs — releases deployed `maas-demo-*` machines
+  back to `Ready`, removes leftover `cos-demo-workload` containers, ensures
+  Landscape demo containers are running, and fails back `siteb` → `sitea` so
+  `sitea` is `leader` and `siteb` is `standby` again.
+
+### Automatic Download Acceleration (APT, Snap & Base Images)
+
+Multi-environment deployments (batch runs of 2+ labs, **8) MicroCloud Classroom
+Bundle**, and **2) MicroCloud 2-Site DR Demo**) automatically warm LXD base
+images and start a lightweight background APT cache container (`lab-pkg-cache`
+with `apt-cacher-ng`) on the management bridge:
+
+- Guest VMs use APT `Acquire::http::Proxy-Auto-Detect` with a `0.3s` probe that
+  automatically falls back to `DIRECT` internet whenever `lab-pkg-cache` is
+  stopped or removed, while `Acquire::https::Proxy` stays `DIRECT` so Ubuntu Pro
+  ESM and HTTPS PPAs are never intercepted.
+- Multi-cluster **full** deployments also download the scenario's `.snap` and
+  `.assert` blobs once into `~/.cache/lab-automation/snaps/` and stage them
+  into guest VMs before Ansible runs. Training labs continue to run standard
+  `sudo snap install` commands.
+- Destroying all environments (`a` in Destroy) removes `lab-pkg-cache`
+  automatically. Advanced manual controls remain available on the CLI via
+  `./orchestrate.sh --cache [status|enable|warm|disable|purge]`.
+
+### Start / Stop (Pause & Resume)
+
+To free host RAM without deleting labs or services (for example keeping MAAS or
+COS stopped until the final day, or pausing MicroCloud labs while running
+Kubernetes labs):
+
+1. run `./orchestrate.sh` and select **13) Manage Environments > 3) Start / Stop
+   environments** (or use `./orchestrate.sh --stop <target>` /
+   `./orchestrate.sh --start <target>`);
+2. select an individual lab workspace or service, `p` to start/stop all labs
+   matching a prefix (such as `student`), or `a` to start/stop all installed
+   environments in dependency order (services start before labs; labs stop
+   before services).
+
+Stopped (`STOPPED` / `FROZEN`) instances are excluded from active CPU and RAM
+commitment calculations during new lab sizing while still preserving their disk
+allocations.
+
 ### Destroy
 
 To permanently remove one lab, a batch prefix, or the entire classroom:
 
 1. run `./orchestrate.sh`;
-2. select **Destroy Environments**;
+2. select **13) Manage Environments > 7) Destroy environments**;
 3. choose one of:
    - a numbered item to remove a single lab workspace or service (Cluster
      Manager, or any installed Landscape, COS Lite or MAAS `demo` or `training`
@@ -1493,8 +1616,11 @@ sharing logs.
 | `scripts/maas.sh` | MAAS lifecycle (demo and training profiles) |
 | `scripts/maas_guest.sh` | MAAS, the LXD machine host, commissioning and training pools/accounts inside `lab-maas` |
 | `scripts/lab_overview.sh` | Instructor lab overview |
-| `scripts/training_bundle.sh` | One-step MicroCloud Training + Shared Services orchestrator (menu 13) and access cards |
-| `scripts/preflight.sh` | Read-only host, KVM, firewall and allowlist preflight check (`./orchestrate.sh --preflight`) |
+| `scripts/training_bundle.sh` | One-step MicroCloud Classroom Bundle orchestrator (menu 8) and universal participant access cards |
+| `scripts/preflight.sh` | Read-only host, KVM, firewall and allowlist preflight check (`menu 13 > 6` / `--preflight`) |
+| `scripts/power_management.sh` | Per-lab, prefix and service Start/Stop power control (`menu 13 > 3` / `--start` / `--stop`) |
+| `scripts/pkg_cache.sh` | Automatic background APT cacher (`Proxy-Auto-Detect` `DIRECT` fallback), LXD image warmup and snap blob cache (`--cache`) |
+| `scripts/dr_demo.sh` | Turnkey 2-Site MicroCloud DR demo (menu 2) and non-destructive Demo Reset (`menu 13 > 4` / `--reset-demos`) |
 | `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |

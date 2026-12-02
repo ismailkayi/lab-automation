@@ -278,14 +278,98 @@ BATCH_INVENTORY_FILES=(inventory_student01_microcloud.yaml inventory_student02_m
 BATCH_OVN_UNDERLAY_CIDRS=()
 BATCH_CEPH_GENERAL_CIDRS=()
 if run_batch_deployments >/tmp/test-batch-summary.log 2>&1; then
-    fail "a failed batch lab must fail the batch"
+    fail "a batch with any failed lab must exit non-zero"
 fi
 grep -q 'student01.*SUCCESS' /tmp/test-batch-summary.log \
-    || fail "batch summary must report the successful lab"
+    || fail "batch summary must report the first successful lab"
 grep -q 'student02.*FAILED' /tmp/test-batch-summary.log \
     || fail "batch summary must report the failed lab"
-grep -q 'student03.*NOT STARTED' /tmp/test-batch-summary.log \
-    || fail "batch summary must report labs not started after a failure"
+grep -q 'student03.*SUCCESS' /tmp/test-batch-summary.log \
+    || fail "batch must continue deploying remaining labs after a failure"
+grep -q 'Batch completed with 1 failed lab(s): student02' /tmp/test-batch-summary.log \
+    || fail "batch summary must list the failed lab name(s)"
 rm -f /tmp/test-batch-summary.log
+
+# --- Stage 1 A1: MicroCloud in-place node addition (full & training) ---
+(
+    LXD_STORAGE_POOL="default"
+    lxc() {
+        case "$*" in
+            "config get team1-training-microcloud-node-1 limits.cpu") echo "4" ;;
+            "config get team1-training-microcloud-node-1 limits.memory") echo "8GiB" ;;
+            "profile device get team1-training-microcloud-iac-base root size") echo "40GiB" ;;
+            "storage volume get default team1-training-microcloud-ceph-1 size") echo "150GiB" ;;
+            "storage volume get default team1-training-microcloud-local-1 size") echo "25GiB" ;;
+            "config device get team1-training-microcloud-node-1 eth2 network") echo "mc-team1-ovn" ;;
+            *"user.lab-automation.cidr")
+                if [[ "$*" == *"-ov "* ]]; then echo "10.241.10.0/24"; else echo "10.242.10.0/24"; fi
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    cfg="$(get_microcloud_config_from_state "team1_training-microcloud")"
+    [[ "$cfg" == "4|8192|40|150|25|fully-segregated-4nic|10.241.10.0/24|10.242.10.0/24" ]] \
+        || fail "get_microcloud_config_from_state must preserve CPU, RAM, disks and 4-NIC CIDRs (got: $cfg)"
+)
+
+# verify_microcloud_network_planes skips pre-OVN interface checks on existing nodes when start_node > 1.
+(
+    MICROCLOUD_NETWORK_MODE="standard-2nic"
+    checked_nodes=()
+    get_guest_interface_for_device() { echo "eth0"; }
+    lxc() {
+        if [[ "$1" == "exec" ]]; then
+            checked_nodes+=("$2")
+            case "$*" in
+                *"ip -br link show"*) echo "eth1 UP" ;;
+                *"ip -o addr show"*) return 0 ;;
+                *"ip -4 route show default"*) echo "default via 10.0.0.1 dev eth0" ;;
+            esac
+            return 0
+        fi
+        return 0
+    }
+    verify_microcloud_network_planes "demo_microcloud" 4 4 >/dev/null
+    [[ "${checked_nodes[*]}" == *"demo-microcloud-node-4"* && "${checked_nodes[*]}" != *"demo-microcloud-node-1"* ]] \
+        || fail "Scale-out network plane check must validate only newly added nodes: ${checked_nodes[*]}"
+)
+
+# End-to-end Manage -> Add nodes in place for Training mode (prepares 4th VM only) and Full mode (runs Ansible),
+# plus shrinking rejection.
+(
+    LXD_STORAGE_POOL="default"
+    SSH_KEY_PATH="/tmp/fake_id_rsa_lab"
+    list_existing_labs_for_scenario() { echo "alpha_training-microcloud"; }
+    get_microcloud_node_count_from_state() { echo "3"; }
+    get_microcloud_config_from_state() { echo "4|8192|40|100|20|standard-2nic||"; }
+    check_service_resources() { return 0; }
+    tb_write_access_cards() { echo "cards-updated" >> "$deploy_calls"; }
+    lab_overview() { :; }
+    deploy_calls="/tmp/test-mc-add-calls.log"
+    : > "$deploy_calls"
+    deploy_lab() {
+        echo "mode=${DEPLOYMENT_MODE} ws=$2 count=${MICROCLOUD_NODE_COUNT} cpu=${MICROCLOUD_NODE_CPU} mem=${MICROCLOUD_NODE_MEMORY_MB} start=${MICROCLOUD_VERIFY_START_NODE}" >> "$deploy_calls"
+    }
+
+    # 1) Training mode: Manage (2) -> lab 1 -> Add nodes (1) -> default target (Enter => 4) + auto card refresh
+    ( set -e; run_menu_action 5 <<< $'2\n1\n1\n' ) >/dev/null
+    grep -qx 'mode=training ws=alpha_training-microcloud count=4 cpu=4 mem=8192 start=4' "$deploy_calls" \
+        || fail "Training add-node must preserve sizing and expand to 4 nodes: $(cat "$deploy_calls")"
+    grep -qx 'cards-updated' "$deploy_calls" \
+        || fail "Training deployments must automatically refresh participant access cards"
+
+    # 2) Full mode: Manage (2) -> lab 1 -> Add nodes (1) -> target 5
+    list_existing_labs_for_scenario() { echo "alpha_microcloud"; }
+    : > "$deploy_calls"
+    ( set -e; run_menu_action 1 <<< $'2\n1\n1\n5\n' ) >/dev/null
+    grep -qx 'mode=full ws=alpha_microcloud count=5 cpu=4 mem=8192 start=4' "$deploy_calls" \
+        || fail "Full add-node must preserve sizing and expand to 5 nodes: $(cat "$deploy_calls")"
+
+    # 3) Shrinking (3 -> 2) in add mode must be rejected with clear Rebuild hint.
+    shrink_out="$( ( set -e; run_menu_action 1 <<< $'2\n1\n1\n2\n' ) 2>&1 || true )"
+    [[ "$shrink_out" == *"Shrinking MicroCloud nodes in add mode is not supported. Choose rebuild to shrink."* ]] \
+        || fail "Shrinking MicroCloud nodes in add mode must be rejected: $shrink_out"
+    rm -f "$deploy_calls"
+)
 
 echo "All orchestrator network helper tests passed."

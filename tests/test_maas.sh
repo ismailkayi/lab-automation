@@ -508,7 +508,7 @@ grep -A2 'action" == "12"' "${REPO_ROOT}/orchestrate.sh" | grep -q maas_install 
     if output="$(MAAS_PROFILE=demo maas_read_profile 2>&1)"; then
         fail "Switching profiles without destroy must be refused"
     fi
-    assert_contains "$output" "destroy it from menu 8"
+    assert_contains "$output" "destroy it from menu 13"
 
     # Infrastructure uses maas-training and refuses demo-owned bridge or VM (and vice versa).
     # shellcheck source=/dev/null

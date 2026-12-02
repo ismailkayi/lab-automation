@@ -8,10 +8,15 @@
 set -euo pipefail
 
 CYAN='\033[0;36m'
+LAB_ORCHESTRATOR_SOURCED=1
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 RED='\033[0;31m'
+BOLD='\033[1m'
+BOLD_CYAN='\033[1;36m'
+BOLD_GREEN='\033[1;32m'
+DIM='\033[2m'
 NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,6 +30,7 @@ MICROCLOUD_CEPH_DISK_GIB="50"
 MICROCLOUD_LOCAL_DISK_GIB="20"
 MICROCLOUD_NODE_COUNT="3"
 MICROCLOUD_MAX_NODES="10"
+MICROCLOUD_VERIFY_START_NODE="1"
 MICROCLOUD_NETWORK_MODE="standard-2nic"
 MICROCLOUD_OVN_UNDERLAY_CIDR=""
 MICROCLOUD_CEPH_GENERAL_CIDR=""
@@ -178,16 +184,165 @@ version_env_args() {
 load_versions "${SCRIPT_DIR}/versions.env" || exit 1
 export TF_VAR_ubuntu_image="${UBUNTU_IMAGE:?UBUNTU_IMAGE is missing from versions.env}"
 
+ui_tty() {
+    [[ -z "${NO_COLOR:-}" ]] && [[ -t 1 || "${LAB_FORCE_COLOR:-0}" == "1" ]]
+}
+
+ui_repeat_char() {
+    local ch="$1" count="$2" spaces=""
+    (( count > 0 )) || return 0
+    printf -v spaces '%*s' "$count" ''
+    printf '%s' "${spaces// /$ch}"
+}
+
+# Prints STATE padded to WIDTH (or unpadded when WIDTH=0), colored on TTY and literal when redirected.
+ui_format_state() {
+    local text="$1" width="${2:-0}" color="" padded=""
+    if (( width > 0 )); then
+        printf -v padded "%-${width}s" "$text"
+    else
+        padded="$text"
+    fi
+    if ! ui_tty; then
+        printf '%s' "$padded"
+        return 0
+    fi
+    case "$text" in
+        SUCCESS* | ONLINE* | HEALTHY* | RUNNING* | Running* | Ready* | active* | *"/1 up" | *"/2 up" | *"/3 up" | *"/4 up" | *"/5 up" | *"/6 up" | *"/7 up" | *"/8 up" | *"/9 up" | *"/10 up" | *" up" | *" attach" | attached | *" Running")
+            if [[ "$text" == "0/"* ]]; then
+                color="$YELLOW"
+            else
+                color="$BOLD_GREEN"
+            fi
+            ;;
+        "NOT STARTED"* | STOPPED* | Stopped* | PARTIAL* | DEGRADED* | *" part" | *" off" | stopped | *"Stopped"* | *"incomplete"* | *"not finished"* | *"awaiting"*)
+            color="$YELLOW"
+            ;;
+        FAILED* | FAIL* | ERROR* | OFFLINE* | NotReady* | missing)
+            color="$RED"
+            ;;
+        "-" | *"none" | "no VMs" | *" detach" | detached)
+            color="$DIM"
+            ;;
+    esac
+    if [[ -n "$color" ]]; then
+        printf '%b%s%b' "$color" "$padded" "$NC"
+    else
+        printf '%s' "$padded"
+    fi
+}
+
+ui_card_open() {
+    local title="$1" badge="${2:-}" badge_color="$CYAN"
+    if ! ui_tty; then
+        if [[ -n "$badge" ]]; then
+            printf '\n  ┌─ %s  [%s]\n' "$title" "$badge"
+        else
+            printf '\n  ┌─ %s\n' "$title"
+        fi
+        return 0
+    fi
+    case "$badge" in
+        *"0/"* | *"Stopped"* | *"STOPPED"* | *"PARTIAL"* | *"incomplete"* | *"no VMs"* | *"missing"*)
+            badge_color="$YELLOW"
+            ;;
+        *"RUNNING"* | *"Running"* | *"ready"* | *"ONLINE"* | *"HEALTHY"*)
+            badge_color="$BOLD_GREEN"
+            ;;
+    esac
+    if [[ -n "$badge" ]]; then
+        printf '\n  %b┌─%b %b%s%b  %b[%b%b%s%b%b]%b\n' \
+            "$CYAN" "$NC" "$BOLD" "$title" "$NC" \
+            "$DIM" "$NC" "$badge_color" "$badge" "$NC" "$DIM" "$NC"
+    else
+        printf '\n  %b┌─%b %b%s%b\n' "$CYAN" "$NC" "$BOLD" "$title" "$NC"
+    fi
+}
+
+ui_card_sub() {
+    local heading="$1"
+    if ui_tty; then
+        printf '  %b│%b  %b▸ %s%b\n' "$CYAN" "$NC" "$BOLD_CYAN" "$heading" "$NC"
+    else
+        printf '  │  ▸ %s\n' "$heading"
+    fi
+}
+
+ui_card_blank() {
+    if ui_tty; then
+        printf '  %b│%b\n' "$CYAN" "$NC"
+    else
+        printf '  │\n'
+    fi
+}
+
+ui_card_line() {
+    local text="$1"
+    if ui_tty; then
+        printf '  %b│%b  %s\n' "$CYAN" "$NC" "$text"
+    else
+        printf '  │  %s\n' "$text"
+    fi
+}
+
+# Card-level key-value row (values literal via %s; never interprets escape sequences in passwords).
+ui_card_kv() {
+    local key="$1" value="$2"
+    if ! ui_tty; then
+        printf '  │  %-18s %s\n' "$key" "$value"
+        return 0
+    fi
+    printf '  %b│%b  %-18s ' "$CYAN" "$NC" "$key"
+    if [[ "$key" == "VM state" || "$key" == "State" || "$key" == "Setup" || "$key" == "Cluster health" ]]; then
+        ui_format_state "$value" 0
+        printf '\n'
+    elif [[ "$value" == http://* || "$value" == https://* ]]; then
+        printf '%b%s%b\n' "$CYAN" "$value" "$NC"
+    else
+        printf '%s\n' "$value"
+    fi
+}
+
+# Indented key-value row under a `▸` card subheading; aligns value column with ui_card_kv (col 25).
+ui_card_sub_kv() {
+    local key="$1" value="$2"
+    if ! ui_tty; then
+        printf '  │    %-16s %s\n' "$key" "$value"
+        return 0
+    fi
+    printf '  %b│%b    %-16s %s\n' "$CYAN" "$NC" "$key" "$value"
+}
+
+ui_card_close() {
+    local bar
+    bar="$(ui_repeat_char '─' 73)"
+    if ui_tty; then
+        printf '  %b└%s%b\n' "$CYAN" "$bar" "$NC"
+    else
+        printf '  └%s\n' "$bar"
+    fi
+}
+
 print_divider() {
-    printf '%s\n' "----------------------------------------------------------"
+    local bar
+    bar="$(ui_repeat_char '─' 76)"
+    if ui_tty; then
+        printf '%b%s%b\n' "$DIM" "$bar" "$NC"
+    else
+        printf '%s\n' "$bar"
+    fi
 }
 
 print_section() {
-    local title="$1"
-    echo ""
-    print_divider
-    echo "$title"
-    print_divider
+    local title="$1" pad_len=0 bar=""
+    pad_len=$(( 76 - 4 - ${#title} ))
+    (( pad_len < 2 )) && pad_len=2
+    bar="$(ui_repeat_char '═' "$pad_len")"
+    if ui_tty; then
+        printf '\n%b══ %s %s%b\n' "$BOLD_CYAN" "$title" "$bar" "$NC"
+    else
+        printf '\n══ %s %s\n' "$title" "$bar"
+    fi
 }
 
 print_kv() {
@@ -1375,6 +1530,7 @@ is_batch_target_instance() {
 
 get_existing_lxd_commitments() {
     local instance_name=""
+    local instance_state=""
     local cpu_limit=""
     local memory_limit=""
     local cpu_count="0"
@@ -1383,13 +1539,16 @@ get_existing_lxd_commitments() {
     local total_memory_mib="0"
     local instances=""
 
-    if ! instances=$(lxc list --format csv -c n); then
+    if ! instances=$(lxc list --format csv -c ns); then
         log_warn "Could not list existing LXD instances for batch capacity accounting." >&2
         return 1
     fi
 
-    while IFS= read -r instance_name; do
+    while IFS=, read -r instance_name instance_state; do
         [[ -z "$instance_name" ]] && continue
+        if [[ "$instance_state" == "STOPPED" || "$instance_state" == "FROZEN" ]]; then
+            continue
+        fi
         if is_batch_target_instance "$instance_name"; then
             continue
         fi
@@ -1626,26 +1785,28 @@ print_batch_capacity_plan() {
     storage_available_gib=$(get_storage_available_gib)
 
     print_section "Batch Capacity Plan"
-    print_kv "Labs" "$BATCH_LAB_COUNT"
-    print_kv "New virtual machines" "$requested_vms"
-    print_kv "Physical CPU threads" "$host_cpu"
-    print_kv "CPU commit ceiling" "${cpu_ceiling} vCPU (${BATCH_CPU_OVERCOMMIT_LIMIT}:1 internal limit)"
-    print_kv "Already committed CPU" "${existing_cpu} vCPU"
-    print_kv "Requested CPU" "${requested_cpu} vCPU"
-    print_kv "CPU after deployment" "${after_cpu} vCPU (${cpu_ratio})"
-    print_kv "CPU policy" "Shared lab capacity, not guaranteed dedicated CPU"
-    print_kv "Physical RAM" "${host_memory_gib} GiB"
-    print_kv "Host RAM overhead" "$(( (host_reserve_mib + 1023) / 1024 )) GiB (${BATCH_RAM_OVERHEAD_PERCENT}% above VM commitment)"
-    print_kv "Already committed RAM" "$(( (existing_memory_mib + 1023) / 1024 )) GiB"
-    print_kv "Requested RAM" "$(( (requested_memory_mib + 1023) / 1024 )) GiB"
-    print_kv "RAM after deployment" "$(( (after_memory_mib + 1023) / 1024 )) GiB"
+    ui_card_open "Host Capacity Assessment" "${BATCH_LAB_COUNT} labs · ${requested_vms} new VMs"
+    ui_card_sub "CPU Commitment"
+    ui_card_sub_kv "Physical threads" "$host_cpu"
+    ui_card_sub_kv "CPU commit ceiling" "${cpu_ceiling} vCPU (${BATCH_CPU_OVERCOMMIT_LIMIT}:1 internal limit)"
+    ui_card_sub_kv "Already committed" "${existing_cpu} vCPU"
+    ui_card_sub_kv "Requested CPU" "${requested_cpu} vCPU"
+    ui_card_sub_kv "CPU after deploy" "${after_cpu} vCPU (${cpu_ratio}) — shared lab CPU"
+    ui_card_blank
+    ui_card_sub "Memory Commitment"
+    ui_card_sub_kv "Physical RAM" "${host_memory_gib} GiB (host reserve $(( (host_reserve_mib + 1023) / 1024 )) GiB)"
+    ui_card_sub_kv "Already committed" "$(( (existing_memory_mib + 1023) / 1024 )) GiB"
+    ui_card_sub_kv "Requested RAM" "$(( (requested_memory_mib + 1023) / 1024 )) GiB"
+    ui_card_sub_kv "RAM after deploy" "$(( (after_memory_mib + 1023) / 1024 )) GiB"
     if (( requested_disk_gib > 0 )); then
-        print_kv "Logical disk requested" "${requested_disk_gib} GiB"
-        print_kv "Current physical storage free" "${storage_available_gib} GiB"
-        print_kv "Storage note" "LXD block volumes may be thin/sparse; monitor physical usage"
-        if (( requested_disk_gib > storage_available_gib )); then
-            log_warn "The batch requests more logical disk than current physical free space. This requires thin/sparse provisioning and active storage monitoring."
-        fi
+        ui_card_blank
+        ui_card_sub "Storage Pool (${LXD_STORAGE_POOL:-default})"
+        ui_card_sub_kv "Logical requested" "${requested_disk_gib} GiB (thin/sparse volumes)"
+        ui_card_sub_kv "Physical free" "${storage_available_gib} GiB"
+    fi
+    ui_card_close
+    if (( requested_disk_gib > 0 && requested_disk_gib > storage_available_gib )); then
+        log_warn "The batch requests more logical disk than current physical free space. This requires thin/sparse provisioning and active storage monitoring."
     fi
 
     local batch_overcommit=0
@@ -2193,6 +2354,60 @@ get_microcloud_node_count_from_state() {
     echo "$node_count"
 }
 
+# Prints "<cpu>|<memory_mb>|<root_gib>|<ceph_gib>|<local_gib>|<network_mode>|<ovn_cidr>|<ceph_cidr>"
+# read from the existing MicroCloud lab's LXD resources so in-place node additions never alter
+# existing VMs or disks.
+get_microcloud_config_from_state() {
+    local workspace_name="$1"
+    local lxd_prefix="${workspace_name//_/-}"
+    local node1="${lxd_prefix}-node-1"
+    local profile_name="${lxd_prefix}-iac-base"
+    local ceph1="${lxd_prefix}-ceph-1"
+    local local1="${lxd_prefix}-local-1"
+    local cpu_raw="" mem_raw="" root_raw="" ceph_raw="" local_raw=""
+    local cpu="2" memory_mb="4096" root_gib="40" ceph_gib="50" local_gib="20"
+    local eth2_net="" ovn_net="" ceph_net="" network_mode="standard-2nic" ovn_cidr="" ceph_cidr=""
+
+    cpu_raw="$(lxc config get "$node1" limits.cpu 2>/dev/null || true)"
+    if [[ -n "$cpu_raw" ]]; then
+        cpu="$(cpu_limit_to_count "$cpu_raw" 2>/dev/null || echo 2)"
+    fi
+    mem_raw="$(lxc config get "$node1" limits.memory 2>/dev/null || true)"
+    if [[ -n "$mem_raw" ]]; then
+        memory_mb="$(memory_limit_to_mib "$mem_raw" 2>/dev/null || echo 4096)"
+    fi
+    root_raw="$(lxc profile device get "$profile_name" root size 2>/dev/null || true)"
+    if [[ "$root_raw" =~ ^([1-9][0-9]*) ]]; then
+        root_gib="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "${LXD_STORAGE_POOL:-}" ]]; then
+        ceph_raw="$(lxc storage volume get "$LXD_STORAGE_POOL" "$ceph1" size 2>/dev/null || true)"
+        if [[ "$ceph_raw" =~ ^([1-9][0-9]*) ]]; then
+            ceph_gib="${BASH_REMATCH[1]}"
+        fi
+        local_raw="$(lxc storage volume get "$LXD_STORAGE_POOL" "$local1" size 2>/dev/null || true)"
+        if [[ "$local_raw" =~ ^([1-9][0-9]*) ]]; then
+            local_gib="${BASH_REMATCH[1]}"
+        fi
+    fi
+
+    eth2_net="$(lxc config device get "$node1" eth2 network 2>/dev/null || true)"
+    ovn_net="$(resolve_microcloud_plane_network_name "$workspace_name" "ovn")"
+    ceph_net="$(resolve_microcloud_plane_network_name "$workspace_name" "ceph")"
+    if [[ -n "$eth2_net" ]] || {
+        [[ "$(lxc network get "$ovn_net" user.lab-automation.owner 2>/dev/null || true)" == "$workspace_name" ]] &&
+        [[ "$(lxc network get "$ceph_net" user.lab-automation.owner 2>/dev/null || true)" == "$workspace_name" ]]
+    }; then
+        network_mode="fully-segregated-4nic"
+        ovn_cidr="$(lxc network get "$ovn_net" user.lab-automation.cidr 2>/dev/null || true)"
+        ceph_cidr="$(lxc network get "$ceph_net" user.lab-automation.cidr 2>/dev/null || true)"
+    fi
+
+    printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        "$cpu" "$memory_mb" "$root_gib" "$ceph_gib" "$local_gib" \
+        "$network_mode" "$ovn_cidr" "$ceph_cidr"
+}
+
 LAB_PRO_DETACH_PY='
 import json, shutil, subprocess, sys
 if shutil.which("pro") is None:
@@ -2706,6 +2921,7 @@ get_guest_interface_for_device() {
 verify_microcloud_network_planes() {
     local ws_name="$1"
     local node_count="$2"
+    local start_node="${3:-${MICROCLOUD_VERIFY_START_NODE:-1}}"
     local lxd_prefix="${ws_name//_/-}"
     local node=""
     local iface=""
@@ -2720,8 +2936,13 @@ verify_microcloud_network_planes() {
     local uplink_iface=""
     local uplink_state=""
 
+    (( start_node < 1 )) && start_node=1
+
     print_section "MicroCloud Network Validation"
-    for ((i = 1; i <= node_count; i++)); do
+    if (( start_node > node_count )); then
+        log_info "Existing MicroCloud node count is unchanged (${node_count} nodes); skipping raw pre-OVN interface checks."
+    fi
+    for ((i = start_node; i <= node_count; i++)); do
         node="${lxd_prefix}-node-${i}"
         log_info "Waiting for $(microcloud_network_mode_label) configuration on ${node}..."
         if ! lxc exec "$node" -- cloud-init status --wait >/dev/null; then
@@ -2830,8 +3051,6 @@ print_microcloud_summary() {
     local uplink_cidr=""
     local first_node=""
     local health="UNKNOWN"
-    local health_upper="UNKNOWN"
-    local health_color="$YELLOW"
     local ip=""
 
     mapfile -t nodes < <(list_lxd_instances_by_prefix "${lxd_prefix}-node-" || true)
@@ -2844,41 +3063,48 @@ print_microcloud_summary() {
     first_node="${nodes[0]}"
     health=$(lxc exec "$first_node" -- microcloud status 2>/dev/null | awk '/Status:/ {print $2; exit}')
     health="${health:-UNKNOWN}"
-    health_upper=$(echo "$health" | tr '[:lower:]' '[:upper:]')
-
-    if [[ "$health_upper" == "ONLINE" || "$health_upper" == "HEALTHY" ]]; then
-        health_color="$GREEN"
-    elif [[ "$health_upper" == "OFFLINE" || "$health_upper" == "ERROR" || "$health_upper" == "DEGRADED" ]]; then
-        health_color="$RED"
-    fi
 
     print_section "MicroCloud Deployment Summary"
-    print_kv "Cluster health" "${health_color}${health}${NC}"
-    print_kv "Node count" "${#nodes[@]}"
-    print_kv "Network mode" "$(microcloud_network_mode_label)"
+    ui_card_open "$ws_name" "MicroCloud · ${#nodes[@]} nodes · ${health}"
+    ui_card_kv "Cluster health" "$health"
+    ui_card_kv "Node count" "${#nodes[@]}"
+    ui_card_kv "Network mode" "$(microcloud_network_mode_label)"
     if [[ "$MICROCLOUD_NETWORK_MODE" == "fully-segregated-4nic" ]]; then
-        print_kv "OVN underlay" "$MICROCLOUD_OVN_UNDERLAY_CIDR"
-        print_kv "Ceph general" "$MICROCLOUD_CEPH_GENERAL_CIDR"
+        ui_card_kv "OVN underlay" "$MICROCLOUD_OVN_UNDERLAY_CIDR"
+        ui_card_kv "Ceph general" "$MICROCLOUD_CEPH_GENERAL_CIDR"
     fi
     uplink_cidr="$(get_microcloud_uplink_cidr "$ws_name")"
     if [[ -n "$uplink_cidr" ]]; then
-        print_kv "OVN uplink subnet" "${uplink_cidr} (gateway $(microcloud_uplink_gateway "$uplink_cidr") on the host)"
-        print_kv "Forward/LB addresses" "$(microcloud_uplink_forward_routes "$uplink_cidr") (UPLINK ipv4.routes)"
+        ui_card_kv "OVN uplink subnet" "${uplink_cidr} (gw $(microcloud_uplink_gateway "$uplink_cidr"))"
+        ui_card_kv "Forward/LB routes" "$(microcloud_uplink_forward_routes "$uplink_cidr") (UPLINK ipv4.routes)"
     fi
-    print_kv "UI port" "8443"
-    echo ""
-    printf '  %-28s %-16s %s\n' "Node" "IP" "UI"
-    printf '  %-28s %-16s %s\n' "----------------------------" "----------------" "------------------------------"
+    ui_card_kv "UI port" "8443"
+    ui_card_blank
+    ui_card_sub "Cluster Nodes"
+    if ui_tty; then
+        printf '  %b│%b    %b%-26s %-16s %s%b\n' "$CYAN" "$NC" "$DIM" "NODE" "IP" "UI" "$NC"
+    else
+        printf '  │    %-26s %-16s %s\n' "NODE" "IP" "UI"
+    fi
 
     for node in "${nodes[@]}"; do
         ip=$(get_node_primary_ip "$node")
         ip="${ip:-N/A}"
         if [[ "$ip" == "N/A" ]]; then
-            printf '  %-28s %-16s %s\n' "$node" "$ip" "-"
+            if ui_tty; then
+                printf '  %b│%b    %-26s %-16s %s\n' "$CYAN" "$NC" "$node" "$ip" "-"
+            else
+                printf '  │    %-26s %-16s %s\n' "$node" "$ip" "-"
+            fi
         else
-            printf '  %-28s %-16s %s\n' "$node" "$ip" "https://${ip}:8443"
+            if ui_tty; then
+                printf '  %b│%b    %-26s %-16s %b%s%b\n' "$CYAN" "$NC" "$node" "$ip" "$CYAN" "https://${ip}:8443" "$NC"
+            else
+                printf '  │    %-26s %-16s %s\n' "$node" "$ip" "https://${ip}:8443"
+            fi
         fi
     done
+    ui_card_close
 }
 
 print_microcloud_infra_summary() {
@@ -2895,37 +3121,47 @@ print_microcloud_infra_summary() {
     fi
 
     print_section "MicroCloud Training Lab Summary"
-    print_kv "Deployment type" "Training / Infrastructure Only"
-    print_kv "Node count" "${#nodes[@]}"
-    print_kv "Network mode" "$(microcloud_network_mode_label)"
+    ui_card_open "$ws_name" "MicroCloud training · ${#nodes[@]} nodes"
+    ui_card_kv "Deployment type" "Training / Infrastructure Only"
+    ui_card_kv "Node count" "${#nodes[@]}"
+    ui_card_kv "Network mode" "$(microcloud_network_mode_label)"
     if [[ "$MICROCLOUD_NETWORK_MODE" == "fully-segregated-4nic" ]]; then
-        print_kv "OVN underlay" "$MICROCLOUD_OVN_UNDERLAY_CIDR"
-        print_kv "Ceph general" "$MICROCLOUD_CEPH_GENERAL_CIDR"
+        ui_card_kv "OVN underlay" "$MICROCLOUD_OVN_UNDERLAY_CIDR"
+        ui_card_kv "Ceph general" "$MICROCLOUD_CEPH_GENERAL_CIDR"
     fi
-    print_kv "MicroCloud packages" "Not installed (student task)"
-    print_kv "Cluster init" "Not performed (student task)"
-    print_kv "Local storage disk" "${MICROCLOUD_LOCAL_DISK_GIB} GB per node (third disk)"
+    ui_card_kv "MicroCloud snaps" "Not installed (student task)"
+    ui_card_kv "Cluster init" "Not performed (student task)"
+    ui_card_kv "Local storage disk" "${MICROCLOUD_LOCAL_DISK_GIB} GB per node (third disk)"
     uplink_cidr="$(get_microcloud_uplink_cidr "$ws_name")"
     if [[ -n "$uplink_cidr" ]]; then
-        echo ""
-        echo "  OVN uplink values to enter during 'microcloud init':"
-        print_kv "IPv4 gateway (CIDR)" "$(microcloud_uplink_gateway "$uplink_cidr")"
-        print_kv "First IPv4 address" "$(microcloud_uplink_ovn_range "$uplink_cidr" | cut -d- -f1)"
-        print_kv "Last IPv4 address" "$(microcloud_uplink_ovn_range "$uplink_cidr" | cut -d- -f2)"
-        print_kv "DNS server" "$MICROCLOUD_UPLINK_DNS"
-        echo ""
-        echo "  For network forwards and load balancers, after 'microcloud init' run:"
-        echo "    lxc network set UPLINK ipv4.routes=$(microcloud_uplink_forward_routes "$uplink_cidr")"
+        ui_card_blank
+        ui_card_sub "OVN Uplink Values (for 'microcloud init')"
+        ui_card_sub_kv "Gateway (CIDR)" "$(microcloud_uplink_gateway "$uplink_cidr")"
+        ui_card_sub_kv "First IPv4" "$(microcloud_uplink_ovn_range "$uplink_cidr" | cut -d- -f1)"
+        ui_card_sub_kv "Last IPv4" "$(microcloud_uplink_ovn_range "$uplink_cidr" | cut -d- -f2)"
+        ui_card_sub_kv "DNS server" "$MICROCLOUD_UPLINK_DNS"
+        ui_card_blank
+        ui_card_sub "Network Forwards (after 'microcloud init')"
+        ui_card_sub_kv "Command" "lxc network set UPLINK ipv4.routes=$(microcloud_uplink_forward_routes "$uplink_cidr")"
     fi
-    echo ""
-    printf '  %-28s %-16s %s\n' "Node" "IP" "Next Step"
-    printf '  %-28s %-16s %s\n' "----------------------------" "----------------" "------------------------------"
+    ui_card_blank
+    ui_card_sub "Prepared Lab Nodes"
+    if ui_tty; then
+        printf '  %b│%b    %b%-26s %-16s %s%b\n' "$CYAN" "$NC" "$DIM" "NODE" "IP" "NEXT STEP" "$NC"
+    else
+        printf '  │    %-26s %-16s %s\n' "NODE" "IP" "NEXT STEP"
+    fi
 
     for node in "${nodes[@]}"; do
         ip=$(get_node_primary_ip "$node")
         ip="${ip:-N/A}"
-        printf '  %-28s %-16s %s\n' "$node" "$ip" "SSH and install MicroCloud"
+        if ui_tty; then
+            printf '  %b│%b    %-26s %-16s %s\n' "$CYAN" "$NC" "$node" "$ip" "SSH and install MicroCloud"
+        else
+            printf '  │    %-26s %-16s %s\n' "$node" "$ip" "SSH and install MicroCloud"
+        fi
     done
+    ui_card_close
 }
 
 list_training_nodes() {
@@ -3064,44 +3300,49 @@ print_k8s_summary() {
     api_ip="${api_ip:-N/A}"
 
     print_section "Kubernetes Deployment Summary"
-    print_kv "Control-plane nodes" "${#cp_nodes[@]}"
-    print_kv "Worker nodes" "${#worker_nodes[@]}"
-    print_kv "Kube API endpoint" "https://${api_ip}:6443"
-    echo ""
-
-    echo "Control-plane:"
+    ui_card_open "$ws_name" "Canonical K8s Snap · ${#cp_nodes[@]}cp + ${#worker_nodes[@]}w"
+    ui_card_kv "Control-plane nodes" "${#cp_nodes[@]}"
+    ui_card_kv "Worker nodes" "${#worker_nodes[@]}"
+    ui_card_kv "Kube API endpoint" "https://${api_ip}:6443"
+    ui_card_blank
+    ui_card_sub "Control-Plane Nodes"
 
     for node in "${cp_nodes[@]}"; do
         ip=$(get_node_primary_ip "$node")
         ip="${ip:-N/A}"
-        printf '  - %s (%s)\n' "$node" "$ip"
+        ui_card_line "  - ${node} (${ip})"
     done
 
     if [[ ${#worker_nodes[@]} -gt 0 ]]; then
-        echo ""
-        echo "Workers:"
+        ui_card_blank
+        ui_card_sub "Worker Nodes"
         for node in "${worker_nodes[@]}"; do
             ip=$(get_node_primary_ip "$node")
             ip="${ip:-N/A}"
-            printf '  - %s (%s)\n' "$node" "$ip"
+            ui_card_line "  - ${node} (${ip})"
         done
     fi
 
-    echo ""
-    echo "Node status:"
-    printf '  %-34s %-8s %-22s %-16s %s\n' "Name" "Status" "Roles" "Internal IP" "Version"
-    printf '  %-34s %-8s %-22s %-16s %s\n' "----------------------------------" "--------" "----------------------" "----------------" "--------"
+    ui_card_blank
+    ui_card_sub "Cluster Node Status"
+    if ui_tty; then
+        printf '  %b│%b    %b%-30s %-10s %-20s %-15s %s%b\n' \
+            "$CYAN" "$NC" "$DIM" "NAME" "STATUS" "ROLES" "INTERNAL IP" "VERSION" "$NC"
+    else
+        printf '  │    %-30s %-10s %-20s %-15s %s\n' \
+            "NAME" "STATUS" "ROLES" "INTERNAL IP" "VERSION"
+    fi
     while read -r name status roles age version internal_ip _; do
         [[ -z "${name:-}" ]] && continue
-        status_color="$RED"
-        if [[ "$status" == "Ready" ]]; then
-            status_color="$GREEN"
-        elif [[ "$status" == "SchedulingDisabled" ]]; then
-            status_color="$YELLOW"
+        if ui_tty; then
+            printf '  %b│%b    %-30s ' "$CYAN" "$NC" "$name"
+            ui_format_state "$status" 10
+            printf ' %-20s %-15s %s\n' "$roles" "$internal_ip" "$version"
+        else
+            printf '  │    %-30s %-10s %-20s %-15s %s\n' "$name" "$status" "$roles" "$internal_ip" "$version"
         fi
-
-        printf '  %-34s %b%-8s%b %-22s %-16s %s\n' "$name" "$status_color" "$status" "$NC" "$roles" "$internal_ip" "$version"
     done < <(lxc exec "$first_cp" -- k8s kubectl get nodes -o wide --no-headers)
+    ui_card_close
 }
 
 print_k8s_juju_summary() {
@@ -3114,36 +3355,35 @@ print_k8s_juju_summary() {
     mapfile -t cp_nodes < <(list_lxd_instances_by_prefix "${lxd_prefix}-cp-" || true)
     mapfile -t worker_nodes < <(list_lxd_instances_by_prefix "${lxd_prefix}-worker-" || true)
 
-    print_section "K8s Juju Deployment Summary"
-    print_kv "Juju controller VM" "$ctrl_node"
-    print_kv "Control-plane nodes" "${#cp_nodes[@]}"
-    print_kv "Worker nodes" "${#worker_nodes[@]}"
-    echo ""
-
     ctrl_ip=$(get_node_primary_ip "$ctrl_node")
-    print_kv "Juju controller IP" "${ctrl_ip:-N/A}"
-
-    echo ""
-    echo "Control-plane:"
+    print_section "K8s Juju Deployment Summary"
+    ui_card_open "$ws_name" "Canonical K8s Juju · 1 ctrl + ${#cp_nodes[@]}cp + ${#worker_nodes[@]}w"
+    ui_card_kv "Juju controller VM" "$ctrl_node"
+    ui_card_kv "Juju controller IP" "${ctrl_ip:-N/A}"
+    ui_card_kv "Control-plane nodes" "${#cp_nodes[@]}"
+    ui_card_kv "Worker nodes" "${#worker_nodes[@]}"
+    ui_card_blank
+    ui_card_sub "Control-Plane Nodes"
     for node in "${cp_nodes[@]}"; do
         ip=$(get_node_primary_ip "$node")
-        printf '  - %s (%s)\n' "$node" "${ip:-N/A}"
+        ui_card_line "  - ${node} (${ip:-N/A})"
     done
 
     if [[ ${#worker_nodes[@]} -gt 0 ]]; then
-        echo ""
-        echo "Workers:"
+        ui_card_blank
+        ui_card_sub "Worker Nodes"
         for node in "${worker_nodes[@]}"; do
             ip=$(get_node_primary_ip "$node")
-            printf '  - %s (%s)\n' "$node" "${ip:-N/A}"
+            ui_card_line "  - ${node} (${ip:-N/A})"
         done
     fi
+    ui_card_close
 }
 
 ensure_tools() {
     if ! command -v tofu &> /dev/null; then
-        log_info "Installing OpenTofu..."
-        sudo snap install --classic opentofu
+        log_info "Installing OpenTofu (${HOST_OPENTOFU_CHANNEL})..."
+        sudo snap install --classic opentofu --channel="$HOST_OPENTOFU_CHANNEL"
     fi
     if ! command -v ansible &> /dev/null; then
         log_info "Installing Ansible..."
@@ -3287,9 +3527,12 @@ deploy_lab() {
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping Canonical K8s installation and cluster bootstrap (training mode)..."
             verify_training_environment "$workspace_name" "$scenario"
+            pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "Canonical K8s Snap Training Lab Deployed Successfully!"
             print_k8s_training_summary "$workspace_name" "$scenario"
         else
+            pkg_cache_configure_workspace_vms "$workspace_name"
+            pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for K8s..."
             ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_snap.yml
             log_success "K8s Lab Deployed Successfully!"
@@ -3301,9 +3544,12 @@ deploy_lab() {
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping MicroCloud package installation and cluster bootstrap (training mode)..."
             verify_training_environment "$workspace_name" "$scenario"
+            pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "MicroCloud Training Lab Deployed Successfully!"
             print_microcloud_infra_summary "$workspace_name"
         else
+            pkg_cache_configure_workspace_vms "$workspace_name"
+            pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for MicroCloud..."
             ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/microcloud.yml
             log_success "MicroCloud Lab Deployed Successfully!"
@@ -3315,9 +3561,12 @@ deploy_lab() {
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping Juju and Canonical K8s installation/bootstrap (training mode)..."
             verify_training_environment "$workspace_name" "$scenario"
+            pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "Canonical K8s Juju Training Lab Deployed Successfully!"
             print_k8s_training_summary "$workspace_name" "$scenario"
         else
+            pkg_cache_configure_workspace_vms "$workspace_name"
+            pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for K8s (Juju)..."
             ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_juju.yml
             log_success "K8s Juju Lab Deployed Successfully!"
@@ -3343,6 +3592,11 @@ run_batch_deployments() {
     local uplink_cidr=""
     local uplink_info=""
     local -a results=()
+    local -a failed_labs=()
+
+    if (( BATCH_LAB_COUNT >= 2 )); then
+        pkg_cache_auto_prepare_batch "$DEPLOYMENT_MODE" "$scenario"
+    fi
 
     for index in "${!BATCH_WORKSPACE_NAMES[@]}"; do
         print_section "Batch Lab $((index + 1)) of ${BATCH_LAB_COUNT}: ${BATCH_USER_PREFIXES[$index]}"
@@ -3365,23 +3619,23 @@ run_batch_deployments() {
         if (( rc == 0 )); then
             results+=("SUCCESS")
             successful=$((successful + 1))
-            continue
+        else
+            results+=("FAILED")
+            failed_labs+=("${BATCH_USER_PREFIXES[$index]}")
+            failed=$((failed + 1))
+            log_warn "Batch lab ${BATCH_USER_PREFIXES[$index]} failed (exit status ${rc}); continuing with remaining labs..."
         fi
-
-        results+=("FAILED")
-        failed=$((failed + 1))
-        for ((index = index + 1; index < BATCH_LAB_COUNT; index++)); do
-            results+=("NOT STARTED")
-            not_started=$((not_started + 1))
-        done
-        break
     done
 
     tofu workspace select default >/dev/null 2>&1 || true
 
     print_section "Batch Deployment Summary"
-    printf '  %-28s %-12s %s\n' "Lab" "Result" "OVN uplink gateway (for microcloud init)"
-    printf '  %-28s %-12s %s\n' "----------------------------" "-----------" "----------------------------------------"
+    ui_card_open "Batch Run Results" "${successful}/${BATCH_LAB_COUNT} succeeded"
+    if ui_tty; then
+        printf '  %b│%b  %b%-22s %-12s %s%b\n' "$CYAN" "$NC" "$DIM" "LAB" "RESULT" "OVN UPLINK (MICROCLOUD INIT)" "$NC"
+    else
+        printf '  │  %-22s %-12s %s\n' "LAB" "RESULT" "OVN UPLINK (MICROCLOUD INIT)"
+    fi
     for index in "${!BATCH_WORKSPACE_NAMES[@]}"; do
         status="${results[$index]:-NOT STARTED}"
         uplink_info="-"
@@ -3391,16 +3645,25 @@ run_batch_deployments() {
                 uplink_info="$(microcloud_uplink_gateway "$uplink_cidr"), range $(microcloud_uplink_ovn_range "$uplink_cidr")"
             fi
         fi
-        printf '  %-28s %-12s %s\n' "${BATCH_USER_PREFIXES[$index]}" "$status" "$uplink_info"
+        if ui_tty; then
+            printf '  %b│%b  %-22s ' "$CYAN" "$NC" "${BATCH_USER_PREFIXES[$index]}"
+            ui_format_state "$status" 12
+            printf ' %s\n' "$uplink_info"
+        else
+            printf '  │  %-22s %-12s %s\n' "${BATCH_USER_PREFIXES[$index]}" "$status" "$uplink_info"
+        fi
     done
+    ui_card_close
     echo ""
     print_kv "Requested labs" "$BATCH_LAB_COUNT"
     print_kv "Successful" "$successful"
     print_kv "Failed" "$failed"
-    print_kv "Not started" "$not_started"
+    if (( not_started > 0 )); then
+        print_kv "Not started" "$not_started"
+    fi
 
     if (( failed > 0 )); then
-        log_warn "Batch deployment stopped at the first failure. Rerun the same batch to reconcile existing workspaces and continue."
+        log_warn "Batch completed with ${failed} failed lab(s): ${failed_labs[*]}. Rerun the same batch to reconcile and retry only the unfinished workspaces."
         return 1
     fi
 
@@ -3438,8 +3701,18 @@ destroy_workspace_by_name() {
         "$current_k8s_cp_count" "$current_k8s_worker_count" \
         "$env_deployment_mode" "$current_microcloud_node_count" || return 1
 
-    if [[ "$env_scenario" == "microcloud" && "$env_deployment_mode" == "training" && -n "${TRAINING_CARDS_DIR:-}" ]]; then
-        rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt"
+    if [[ "$env_deployment_mode" == "training" && -n "${TRAINING_CARDS_DIR:-}" && -d "$TRAINING_CARDS_DIR" ]]; then
+        if tofu workspace list 2>/dev/null | sed 's/^[*[:space:]]*//' | grep -Eq "^${env_prefix}_training-"; then
+            tb_write_access_cards || log_warn "Could not refresh access card for ${env_prefix}."
+        else
+            rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt"
+        fi
+    fi
+
+    if [[ "$selected_env" == "${DR_SITE_A_WS:-sitea_microcloud}" || "$selected_env" == "${DR_SITE_B_WS:-siteb_microcloud}" ]]; then
+        if ! dr_demo_installed && [[ -n "${DR_DEMO_GUIDE:-}" ]]; then
+            rm -f -- "$DR_DEMO_GUIDE"
+        fi
     fi
 
     log_success "Environment ${selected_env} successfully destroyed and cleaned up!"
@@ -3450,7 +3723,7 @@ destroy_menu() {
     local env_idx="" selected_env="" destroy_confirm=""
     local cm_index=0 landscape_index=0 cos_index=0 maas_index=0 landscape_instances_found="" landscape_profile="" cos_profile="" maas_profile=""
 
-    # The list is shown again after every destroy; 0 returns to the main menu.
+    # The list is shown again after every destroy; 0 returns to the previous menu.
     while true; do
         # Get active workspaces (ignoring default)
         mapfile -t ws_envs < <(
@@ -3496,18 +3769,28 @@ destroy_menu() {
             return 0
         fi
 
-        echo ""
-        echo -e "${RED}--- ACTIVE ENVIRONMENTS ---${NC}"
-        for i in "${!envs[@]}"; do
-            echo "$((i+1))) ${envs[$i]}"
-        done
+        print_section "ACTIVE ENVIRONMENTS (DESTROY)"
+        ui_card_open "Installed Environments" "${#envs[@]} active"
         if (( ${#ws_envs[@]} > 0 )); then
-            echo "p) Destroy labs matching a prefix (e.g., student)"
+            ui_card_sub "Participant & Demo Labs"
+            for i in "${!ws_envs[@]}"; do
+                ui_card_line "$(printf '%2d) %s' "$((i + 1))" "${ws_envs[$i]}")"
+            done
         fi
-        echo "a) Destroy ALL active environments & access cards"
-        echo "0) Back to the main menu"
+        if (( ${#envs[@]} > ${#ws_envs[@]} )); then
+            (( ${#ws_envs[@]} > 0 )) && ui_card_blank
+            ui_card_sub "Shared & Demo Services"
+            for (( i = ${#ws_envs[@]}; i < ${#envs[@]}; i++ )); do
+                ui_card_line "$(printf '%2d) %s' "$((i + 1))" "${envs[$i]}")"
+            done
+        fi
+        ui_card_close
         echo ""
-
+        if (( ${#ws_envs[@]} > 0 )); then
+            echo "   p) Destroy labs matching a prefix (e.g., student)"
+        fi
+        echo "   a) Destroy ALL active environments & access cards"
+        echo "   0) Back to the main menu"
         echo ""
         read -r -p "Select the environment number to destroy: " env_idx || { echo ""; return 0; }
         env_idx="${env_idx//[[:space:]]/}"
@@ -3585,6 +3868,9 @@ destroy_menu() {
             if (( cm_index > 0 )); then
                 cm_remove || return 1
             fi
+            if pkg_cache_installed; then
+                pkg_cache_destroy 0 || return 1
+            fi
             if [[ -n "${TRAINING_ACCESS_DIR:-}" && "$TRAINING_ACCESS_DIR" == *"/lab-automation/"* ]]; then
                 rm -rf -- "$TRAINING_ACCESS_DIR"
             fi
@@ -3659,6 +3945,47 @@ destroy_menu() {
     done
 }
 
+environment_management_menu() {
+    local choice=""
+    while true; do
+        print_section "Environment Management"
+        echo "  1) Environment details & access (nodes, OVN uplinks, service logins, CSV)"
+        echo "  2) Student lab status & progress (cluster health, joined nodes, OVN, Ubuntu Pro)"
+        echo "  3) Start / Stop environments (per-lab, prefix, service or all)"
+        echo "  4) Reset demo environments (restore MAAS, COS, Landscape & DR demos)"
+        echo "  5) Regenerate participant access cards (SSH tunnels & optional Pro tokens)"
+        echo "  6) Host & network preflight check (KVM, LXD, firewall & allowlist)"
+        echo "  7) Destroy environments (single, prefix 'p', or destroy ALL 'a')"
+        echo "  0) Back to the main menu"
+        echo ""
+        read -r -p "Select management action: " choice || { echo ""; return 0; }
+        choice="${choice//[[:space:]]/}"
+        case "$choice" in
+            1) lab_overview || return $? ;;
+            2) lab_student_progress || return $? ;;
+            3) power_management_menu || return $? ;;
+            4) reset_all_demos || return $? ;;
+            5)
+                tb_write_access_cards || return $?
+                log_success "Participant access cards written to ${TRAINING_CARDS_DIR}"
+                ;;
+            6) run_preflight || return $? ;;
+            7) destroy_menu || return $? ;;
+            0 | "")
+                echo "Cancelled."
+                return 0
+                ;;
+            *)
+                if ! stdin_is_tty; then
+                    log_warn "Invalid management selection '${choice}'. Enter a number from 0 to 7."
+                    return 1
+                fi
+                echo "Invalid selection. Enter a number from 0 to 7."
+                ;;
+        esac
+    done
+}
+
 MAIN_MENU_LAST_OPTION=13
 
 print_banner() {
@@ -3715,24 +4042,23 @@ init_opentofu() {
 }
 
 print_main_menu() {
-    print_section "FULL LAB DEPLOYMENTS"
+    print_section "AUTOMATED DEPLOYMENTS (READY TO USE)"
     echo "  1) MicroCloud (automated deployment)"
-    echo "  2) Canonical K8s - Snap (automated deployment)"
-    echo "  3) Canonical K8s - Juju (automated deployment)"
-    print_section "TRAINING LABS - INFRASTRUCTURE ONLY"
-    echo "  4) MicroCloud Training"
-    echo "  5) Canonical K8s - Snap Training"
-    echo "  6) Canonical K8s - Juju Training"
-    print_section "ENVIRONMENT MANAGEMENT"
-    echo "  7) Lab overview (nodes, uplink values, logins)"
-    echo "  8) Destroy Environments"
-    print_section "INSTRUCTOR SERVICES"
-    echo "  9) Cluster Manager (central view of MicroClouds; participant accounts)"
+    echo "  2) MicroCloud 2-Site DR Demo (sitea + siteb, optional Cluster Manager)"
+    echo "  3) Canonical K8s - Snap (automated deployment)"
+    echo "  4) Canonical K8s - Juju (automated deployment)"
+    print_section "TRAINING LABS (INFRASTRUCTURE ONLY)"
+    echo "  5) MicroCloud Training"
+    echo "  6) Canonical K8s - Snap Training"
+    echo "  7) Canonical K8s - Juju Training"
+    echo "  8) MicroCloud Classroom Bundle (labs + shared services in one step)"
+    print_section "SHARED & DEMO SERVICES"
+    echo "  9) Cluster Manager (demo or training)"
     echo " 10) Landscape ${LANDSCAPE_RELEASE} (demo or training)"
     echo " 11) COS Lite (Grafana, Prometheus, Loki; demo or training)"
     echo " 12) MAAS ${MAAS_CHANNEL%%/*} (demo or training)"
-    print_section "COMPLETE TRAINING ENVIRONMENT"
-    echo " 13) MicroCloud Training + Shared Services (one-step setup & access cards)"
+    print_section "ENVIRONMENT MANAGEMENT"
+    echo " 13) Manage Environments (overview, progress, start/stop, reset demos, destroy)"
     echo ""
     echo "  0) Exit"
     echo ""
@@ -3756,19 +4082,19 @@ read_menu_choice() {
 run_menu_action() {
     local action="$1"
 
-if [[ "$action" == "7" ]]; then
-    lab_overview
+if [[ "$action" == "2" ]]; then
+    dr_demo_menu
     exit $?
 fi
 
 if [[ "$action" == "8" ]]; then
-    destroy_menu
-    exit 0
+    training_bundle_install
+    exit $?
 fi
 
 if [[ "$action" == "9" ]]; then
     cluster_manager_menu
-    exit 0
+    exit $?
 fi
 
 if [[ "$action" == "10" ]]; then
@@ -3787,7 +4113,7 @@ if [[ "$action" == "12" ]]; then
 fi
 
 if [[ "$action" == "13" ]]; then
-    training_bundle_install
+    environment_management_menu
     exit $?
 fi
 
@@ -3796,14 +4122,14 @@ case $action in
         scenario="microcloud"
         DEPLOYMENT_MODE="full"
         ;;
-    2) scenario="k8s-snap"; DEPLOYMENT_MODE="full" ;;
-    3) scenario="k8s-juju"; DEPLOYMENT_MODE="full" ;;
-    4)
+    3) scenario="k8s-snap"; DEPLOYMENT_MODE="full" ;;
+    4) scenario="k8s-juju"; DEPLOYMENT_MODE="full" ;;
+    5)
         scenario="microcloud"
         DEPLOYMENT_MODE="training"
         ;;
-    5) scenario="k8s-snap"; DEPLOYMENT_MODE="training" ;;
-    6) scenario="k8s-juju"; DEPLOYMENT_MODE="training" ;;
+    6) scenario="k8s-snap"; DEPLOYMENT_MODE="training" ;;
+    7) scenario="k8s-juju"; DEPLOYMENT_MODE="training" ;;
     *) echo "Invalid selection."; exit 1 ;;
 esac
 
@@ -3999,13 +4325,17 @@ else
 
     if [[ "$scenario" == "k8s-snap" ]]; then
         read -r current_k8s_cp_count current_k8s_worker_count < <(get_k8s_topology_from_state "$workspace_name")
-        print_section "Managing: ${user_prefix}"
+        print_section "Managing: ${user_prefix} (K8s Snap)"
         print_kv "Current topology" "${current_k8s_cp_count} CP / ${current_k8s_worker_count} worker"
         echo ""
-        read -p "Choose action [add/rebuild/cancel, default: add]: " existing_lab_action
-        existing_lab_action="${existing_lab_action:-add}"
-        case "$existing_lab_action" in
-            add)
+        echo "  1) Add nodes / reconcile in place (preserve existing nodes)"
+        echo "  2) Rebuild  (destroy and redeploy from scratch)"
+        echo "  3) Delete lab and exit"
+        echo "  0) Cancel"
+        echo ""
+        read -p "Select: " existing_lab_action
+        case "${existing_lab_action,,}" in
+            1|add)
                 k8s_update_action="add"
                 if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
                     log_info "Update mode: add nodes to existing training infrastructure."
@@ -4013,7 +4343,7 @@ else
                     log_info "Update mode: add nodes to existing cluster."
                 fi
                 ;;
-            rebuild)
+            2|rebuild)
                 k8s_update_action="rebuild"
                 log_warn "Rebuilding existing lab: ${workspace_name}"
                 destroy_environment \
@@ -4021,11 +4351,19 @@ else
                     "$current_k8s_cp_count" "$current_k8s_worker_count" "$DEPLOYMENT_MODE"
                 existing_workspace=false
                 ;;
-            cancel)
+            3|delete)
+                log_warn "Deleting K8s Snap lab: ${workspace_name}"
+                destroy_environment \
+                    "$workspace_name" "$user_prefix" "$scenario" \
+                    "$current_k8s_cp_count" "$current_k8s_worker_count" "$DEPLOYMENT_MODE"
+                log_success "K8s Snap lab deleted."
+                exit 0
+                ;;
+            0|""|cancel)
                 echo "Cancelled."; exit 0
                 ;;
             *)
-                echo "Invalid choice. Allowed values: add, rebuild, cancel."
+                echo "Invalid selection."
                 exit 1
                 ;;
         esac
@@ -4081,20 +4419,30 @@ else
         print_section "Managing: ${user_prefix} (MicroCloud)"
         print_kv "Current topology" "${current_microcloud_node_count} nodes"
         echo ""
-        echo "  1) Rebuild  (destroy and redeploy from scratch)"
-        echo "  2) Delete lab and exit"
+        echo "  1) Add nodes / reconcile in place (preserve existing nodes)"
+        echo "  2) Rebuild  (destroy and redeploy from scratch)"
+        echo "  3) Delete lab and exit"
         echo "  0) Cancel"
         echo ""
         read -p "Select: " mc_manage_action
-        case "$mc_manage_action" in
-            1)
+        case "${mc_manage_action,,}" in
+            1|add)
+                microcloud_update_action="add"
+                if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
+                    log_info "Update mode: add node(s) to existing MicroCloud training infrastructure (student joins them)."
+                else
+                    log_info "Update mode: add and automatically join node(s) to the existing MicroCloud cluster."
+                fi
+                ;;
+            2|rebuild)
+                microcloud_update_action="rebuild"
                 log_warn "Rebuilding MicroCloud lab: ${workspace_name}"
                 destroy_environment \
                     "$workspace_name" "$user_prefix" "$scenario" \
                     3 1 "$DEPLOYMENT_MODE" "$current_microcloud_node_count"
                 existing_workspace=false
                 ;;
-            2)
+            3|delete)
                 log_warn "Deleting MicroCloud lab: ${workspace_name}"
                 destroy_environment \
                     "$workspace_name" "$user_prefix" "$scenario" \
@@ -4102,7 +4450,7 @@ else
                 log_success "MicroCloud lab deleted."
                 exit 0
                 ;;
-            0|"")
+            0|""|cancel)
                 echo "Cancelled."; exit 0
                 ;;
             *)
@@ -4185,22 +4533,77 @@ if [[ "$scenario" == "k8s-snap" ]]; then
 fi
 
 if [[ "$scenario" == "microcloud" ]]; then
-    echo ""
-    read -p "MicroCloud node count [default: 3, allowed: 3-${MICROCLOUD_MAX_NODES}]: " microcloud_node_count_input
-    MICROCLOUD_NODE_COUNT="${microcloud_node_count_input:-3}"
+    MICROCLOUD_VERIFY_START_NODE=1
+    if [[ "${existing_workspace:-false}" == true && "${microcloud_update_action:-}" == "add" ]]; then
+        default_target_mc_nodes=$(( current_microcloud_node_count < MICROCLOUD_MAX_NODES ? current_microcloud_node_count + 1 : current_microcloud_node_count ))
+        echo ""
+        read -p "Target MicroCloud node count [default: ${default_target_mc_nodes}, allowed: ${current_microcloud_node_count}-${MICROCLOUD_MAX_NODES}, must be >= current]: " microcloud_node_count_input
+        MICROCLOUD_NODE_COUNT="${microcloud_node_count_input:-$default_target_mc_nodes}"
 
-    if ! [[ "$MICROCLOUD_NODE_COUNT" =~ ^[0-9]+$ ]] \
-        || (( MICROCLOUD_NODE_COUNT < 3 || MICROCLOUD_NODE_COUNT > MICROCLOUD_MAX_NODES )); then
-        echo "Invalid MicroCloud node count. Enter a value from 3 to ${MICROCLOUD_MAX_NODES}."
-        exit 1
-    fi
+        if ! [[ "$MICROCLOUD_NODE_COUNT" =~ ^[0-9]+$ ]] || (( MICROCLOUD_NODE_COUNT > MICROCLOUD_MAX_NODES )); then
+            echo "Invalid MicroCloud node count. Enter a value from ${current_microcloud_node_count} to ${MICROCLOUD_MAX_NODES}."
+            exit 1
+        fi
+        if (( MICROCLOUD_NODE_COUNT < current_microcloud_node_count )); then
+            echo "Shrinking MicroCloud nodes in add mode is not supported. Choose rebuild to shrink."
+            exit 1
+        fi
 
-    if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
-        configure_microcloud_batch_network_mode
+        IFS='|' read -r MICROCLOUD_NODE_CPU MICROCLOUD_NODE_MEMORY_MB \
+            MICROCLOUD_ROOT_DISK_GIB MICROCLOUD_CEPH_DISK_GIB MICROCLOUD_LOCAL_DISK_GIB \
+            MICROCLOUD_NETWORK_MODE MICROCLOUD_OVN_UNDERLAY_CIDR MICROCLOUD_CEPH_GENERAL_CIDR \
+            < <(get_microcloud_config_from_state "$workspace_name")
+
+        if [[ "$MICROCLOUD_NETWORK_MODE" == "fully-segregated-4nic" ]]; then
+            if ! validate_microcloud_cidr "$MICROCLOUD_OVN_UNDERLAY_CIDR" "$MICROCLOUD_NODE_COUNT" >/dev/null \
+                || ! validate_microcloud_cidr "$MICROCLOUD_CEPH_GENERAL_CIDR" "$MICROCLOUD_NODE_COUNT" >/dev/null; then
+                log_warn "Existing 4-NIC subnets (${MICROCLOUD_OVN_UNDERLAY_CIDR}, ${MICROCLOUD_CEPH_GENERAL_CIDR}) cannot fit ${MICROCLOUD_NODE_COUNT} nodes."
+                exit 1
+            fi
+        fi
+
+        print_section "MicroCloud Sizing (preserved from existing nodes)"
+        print_kv "Node sizing" "${MICROCLOUD_NODE_CPU} vCPU / $((MICROCLOUD_NODE_MEMORY_MB / 1024)) GB RAM"
+        print_kv "Disks per node" "root=${MICROCLOUD_ROOT_DISK_GIB} GB, ceph=${MICROCLOUD_CEPH_DISK_GIB} GB$( [[ "$DEPLOYMENT_MODE" == "training" ]] && printf ', local=%s GB' "$MICROCLOUD_LOCAL_DISK_GIB" )"
+        print_kv "Network mode" "$(microcloud_network_mode_label)"
+        print_kv "Note" "New nodes will be created with the exact same sizing and network layout"
+
+        added_mc_nodes=$(( MICROCLOUD_NODE_COUNT - current_microcloud_node_count ))
+        if (( added_mc_nodes > 0 )); then
+            added_mc_ram_gib=$(( (added_mc_nodes * MICROCLOUD_NODE_MEMORY_MB + 1023) / 1024 ))
+            per_node_disk_gib=$(( MICROCLOUD_ROOT_DISK_GIB + MICROCLOUD_CEPH_DISK_GIB ))
+            if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
+                per_node_disk_gib=$(( per_node_disk_gib + MICROCLOUD_LOCAL_DISK_GIB ))
+            fi
+            added_mc_disk_gib=$(( added_mc_nodes * per_node_disk_gib ))
+            check_service_resources "MicroCloud scale-out (+${added_mc_nodes} node)" "$added_mc_ram_gib" "$added_mc_disk_gib" || exit 1
+            log_info "Expanding MicroCloud lab from ${current_microcloud_node_count} to ${MICROCLOUD_NODE_COUNT} nodes."
+        else
+            if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
+                log_info "Node count is unchanged (${MICROCLOUD_NODE_COUNT}). Training infrastructure will be validated in place."
+            else
+                log_info "Node count is unchanged (${MICROCLOUD_NODE_COUNT}). Existing MicroCloud cluster will be reconciled in place."
+            fi
+        fi
+        MICROCLOUD_VERIFY_START_NODE=$(( current_microcloud_node_count + 1 ))
     else
-        configure_microcloud_network_mode "$workspace_name"
+        echo ""
+        read -p "MicroCloud node count [default: 3, allowed: 3-${MICROCLOUD_MAX_NODES}]: " microcloud_node_count_input
+        MICROCLOUD_NODE_COUNT="${microcloud_node_count_input:-3}"
+
+        if ! [[ "$MICROCLOUD_NODE_COUNT" =~ ^[0-9]+$ ]] \
+            || (( MICROCLOUD_NODE_COUNT < 3 || MICROCLOUD_NODE_COUNT > MICROCLOUD_MAX_NODES )); then
+            echo "Invalid MicroCloud node count. Enter a value from 3 to ${MICROCLOUD_MAX_NODES}."
+            exit 1
+        fi
+
+        if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
+            configure_microcloud_batch_network_mode
+        else
+            configure_microcloud_network_mode "$workspace_name"
+        fi
+        configure_microcloud_sizing "$MICROCLOUD_NODE_COUNT"
     fi
-    configure_microcloud_sizing "$MICROCLOUD_NODE_COUNT"
 fi
 
 if [[ "$scenario" == "k8s-juju" ]]; then
@@ -4271,12 +4674,13 @@ if [[ "$scenario" == "k8s-juju" ]]; then
     fi
 fi
 
+local batch_rc=0
 if [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
     validate_batch_resource_names
     validate_batch_existing_workspaces
     print_batch_capacity_plan
     confirm_batch_plan
-    run_batch_deployments
+    run_batch_deployments || batch_rc=$?
 else
     deploy_lab \
         "$user_prefix" \
@@ -4286,9 +4690,21 @@ else
         "$MICROCLOUD_CEPH_GENERAL_CIDR"
 fi
 
-if [[ "$scenario" == "microcloud" ]]; then
-    lab_overview || log_warn "Could not show the lab overview. Run menu option 7 to retry."
+if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
+    if tb_write_access_cards; then
+        print_section "Participant Access Cards"
+        print_kv "Cards directory" "$TRAINING_CARDS_DIR"
+        print_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
+    else
+        log_warn "Could not update participant access cards. Run './orchestrate.sh --cards' to retry."
+    fi
 fi
+
+if [[ "$scenario" == "microcloud" ]]; then
+    lab_overview || log_warn "Could not show the lab overview. Run menu 13 > Environment details to retry."
+fi
+
+(( batch_rc == 0 )) || exit "$batch_rc"
 
 }
 
@@ -4299,8 +4715,14 @@ Usage:
   ./orchestrate.sh --preflight              Run read-only host, firewall and allowlist checks
   ./orchestrate.sh --preflight --skip-network
                                             Run host/LXD/KVM checks without network probes
-  ./scripts/training_bundle.sh --cards [--pro-tokens FILE] [--host-address HOST]
-                                            Regenerate participant access cards & SSH tunnel hints
+  ./orchestrate.sh --progress               Show live student lab status & readiness table
+  ./orchestrate.sh --cards [--pro-tokens FILE] [--host-address HOST]
+                                            Generate/refresh participant cards for all training labs
+  ./orchestrate.sh --start <target>         Start <lab>, <prefix>, service, or 'all'
+  ./orchestrate.sh --stop <target>          Stop <lab>, <prefix>, service, or 'all'
+  ./orchestrate.sh --cache [enable|warm|warm-snaps|status|disable|purge]
+                                            Manage host APT cacher, image & snap cache
+  ./orchestrate.sh --reset-demos            Reset installed MAAS, COS, Landscape & DR demos
 EOF
 }
 
@@ -4312,6 +4734,34 @@ main() {
             --preflight | --check)
                 shift
                 run_preflight "$@"
+                exit $?
+                ;;
+            --progress)
+                lab_student_progress
+                exit $?
+                ;;
+            --cards)
+                shift
+                tb_cli_main --cards "$@"
+                exit $?
+                ;;
+            --cache)
+                shift
+                pkg_cache_cli "${1:-status}"
+                exit $?
+                ;;
+            --reset-demos)
+                reset_all_demos
+                exit $?
+                ;;
+            --start)
+                shift
+                power_cli_control "start" "${1:-}"
+                exit $?
+                ;;
+            --stop)
+                shift
+                power_cli_control "stop" "${1:-}"
                 exit $?
                 ;;
             -h | --help)
@@ -4378,6 +4828,9 @@ source "${SCRIPT_DIR}/scripts/maas.sh"
 source "${SCRIPT_DIR}/scripts/lab_overview.sh"
 source "${SCRIPT_DIR}/scripts/training_bundle.sh"
 source "${SCRIPT_DIR}/scripts/preflight.sh"
+source "${SCRIPT_DIR}/scripts/power_management.sh"
+source "${SCRIPT_DIR}/scripts/pkg_cache.sh"
+source "${SCRIPT_DIR}/scripts/dr_demo.sh"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"

@@ -313,10 +313,107 @@ EOF
     assert_not_contains "$(cat "$TMP/calls")" "batch 2"
 )
 
-# 7. Menu 13 wiring in orchestrate.sh.
-grep -q '^[[:space:]]*echo " 13) MicroCloud Training + Shared Services' "${REPO_ROOT}/orchestrate.sh" ||
-    fail "Menu option 13 must offer MicroCloud Training + Shared Services"
-grep -A2 'action" == "13"' "${REPO_ROOT}/orchestrate.sh" | grep -q training_bundle_install ||
-    fail "Option 13 must call training_bundle_install"
+# 8. Universal training access cards: K8s Snap-only, K8s Juju-only, combined 7-day (MC+Snap+Juju),
+#    and partial destroy refresh keeping remaining training labs on the card.
+(
+    TRAINING_ACCESS_DIR="$TMP/universal-access"
+    TRAINING_CARDS_DIR="$TRAINING_ACCESS_DIR/cards"
+    TRAINING_INSTRUCTOR_SUMMARY="$TRAINING_ACCESS_DIR/instructor-summary.txt"
+    CM_STATE_DIR="$TMP/no-cm-dir"
+    LANDSCAPE_SETTINGS="$TMP/no-ls.env"
+    COS_ACCESS="$TMP/no-cos.env"
+    MAAS_SETTINGS="$TMP/no-maas.env"
+    MAAS_ACCESS="$TMP/no-maas-acc.env"
+    TB_HOST_USER="instructor"
+    TB_HOST_ADDRESS="198.51.100.20"
 
-echo "PASS: Menu 13 training bundle, CM non-interactive/storage, capacity reservation, conflict guards, access cards and menu wiring"
+    # 8a. K8s Snap-only training class
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-k8s-snap k8s-snap training\n'
+    }
+    lab_overview_nodes() {
+        printf 'cp-1|RUNNING|10.10.0.11\nworker-1|RUNNING|10.10.0.12\n'
+    }
+    tb_write_access_cards
+    snap_card="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    assert_contains "$snap_card" "Assigned Labs:           Canonical K8s (Snap)"
+    assert_contains "$snap_card" "Canonical Kubernetes — Snap Training Lab"
+    assert_contains "$snap_card" "Control plane"
+    assert_contains "$snap_card" "Worker"
+    assert_contains "$snap_card" "sudo snap install k8s --channel=${K8S_CHANNEL} --classic"
+    assert_contains "$snap_card" "Bootstrap node:     cp-1 (10.10.0.11)"
+    assert_contains "$snap_card" 'sshuttle -r instructor@198.51.100.20 --ssh-cmd "ssh -i ~/.ssh/id_rsa_lab" 10.10.0.0/24'
+    assert_not_contains "$snap_card" "DR Partner"
+    assert_not_contains "$snap_card" "Shared Classroom Services"
+
+    # 8b. K8s Juju-only training class
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-k8s-juju k8s-juju training\n'
+    }
+    lab_overview_nodes() {
+        printf 'ctrl|RUNNING|10.10.0.20\ncp-1|RUNNING|10.10.0.21\nworker-1|RUNNING|10.10.0.22\n'
+    }
+    tb_write_access_cards
+    juju_card="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    assert_contains "$juju_card" "Assigned Labs:           Canonical K8s (Juju)"
+    assert_contains "$juju_card" "Canonical Kubernetes — Juju Training Lab"
+    assert_contains "$juju_card" "Juju controller"
+    assert_contains "$juju_card" "Controller login:   ssh -i ~/.ssh/id_rsa_lab ubuntu@10.10.0.20"
+    assert_contains "$juju_card" "Manual cloud hosts: ssh:ubuntu@10.10.0.21 (cp-1), ssh:ubuntu@10.10.0.22 (worker-1)"
+
+    # 8c. Combined 7-day class: MicroCloud + K8s Snap + K8s Juju for student01 (plus student02 partner)
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-microcloud microcloud training\n'
+        printf 'student01 student01_training-k8s-snap k8s-snap training\n'
+        printf 'student01 student01_training-k8s-juju k8s-juju training\n'
+        printf 'student02 student02_training-microcloud microcloud training\n'
+    }
+    lab_overview_nodes() {
+        case "$1" in
+            student01-training-microcloud-*) printf 'node-1|RUNNING|10.10.0.5\n' ;;
+            student02-training-microcloud-*) printf 'node-1|RUNNING|10.10.0.6\n' ;;
+            student01-training-k8s-snap-*)   printf 'cp-1|RUNNING|10.10.0.11\nworker-1|RUNNING|10.10.0.12\n' ;;
+            student01-training-k8s-juju-*)   printf 'ctrl|RUNNING|10.10.0.20\ncp-1|RUNNING|10.10.0.21\n' ;;
+        esac
+    }
+    get_microcloud_uplink_cidr() {
+        case "$1" in
+            student01_*) echo "172.30.1.0/24" ;;
+            student02_*) echo "172.30.2.0/24" ;;
+        esac
+    }
+    tb_write_access_cards
+    combo_card="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    assert_contains "$combo_card" "Assigned Labs:           MicroCloud 3 LTS, Canonical K8s (Snap), Canonical K8s (Juju)"
+    assert_contains "$combo_card" "2. MicroCloud Training Lab"
+    assert_contains "$combo_card" "partner node IPs: 10.10.0.6"
+    assert_contains "$combo_card" "3. Canonical Kubernetes — Snap Training Lab"
+    assert_contains "$combo_card" "4. Canonical Kubernetes — Juju Training Lab"
+    assert_contains "$(cat "$TRAINING_INSTRUCTOR_SUMMARY")" "Participants:     2 (MicroCloud: 2, K8s Snap: 1, K8s Juju: 1)"
+
+    # 8d. Destroying MicroCloud lab while K8s Snap & Juju remain refreshes student01.txt instead of deleting it.
+    destroy_environment() { :; }
+    get_microcloud_node_count_from_state() { echo 3; }
+    tofu() {
+        [[ "$*" == "workspace list" ]] || fail "Unexpected tofu call: $*"
+        printf '  default\n  student01_training-k8s-snap\n  student01_training-k8s-juju\n'
+    }
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-k8s-snap k8s-snap training\n'
+        printf 'student01 student01_training-k8s-juju k8s-juju training\n'
+    }
+    destroy_workspace_by_name "student01_training-microcloud" >/dev/null
+    [[ -f "$TRAINING_CARDS_DIR/student01.txt" ]] || fail "Card must remain when student01 still has K8s training labs"
+    after_card="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
+    assert_not_contains "$after_card" "MicroCloud Training Lab"
+    assert_contains "$after_card" "Canonical Kubernetes — Snap Training Lab"
+    assert_contains "$after_card" "Canonical Kubernetes — Juju Training Lab"
+)
+
+# 9. Menu 8 wiring in orchestrate.sh.
+grep -q '^[[:space:]]*echo "  8) MicroCloud Classroom Bundle' "${REPO_ROOT}/orchestrate.sh" ||
+    fail "Menu option 8 must offer MicroCloud Classroom Bundle"
+grep -A2 'action" == "8"' "${REPO_ROOT}/orchestrate.sh" | grep -q training_bundle_install ||
+    fail "Option 8 must call training_bundle_install"
+
+echo "PASS: Menu 8 classroom bundle, CM non-interactive/storage, capacity reservation, conflict guards, access cards and menu wiring"

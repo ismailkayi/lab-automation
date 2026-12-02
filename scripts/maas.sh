@@ -65,11 +65,11 @@ maas_owned() {
     if [[ -n "$expected" ]]; then
         [[ "$owner" == "$expected" ]] && return 0
         if [[ "$owner" == "maas-demo" && "$expected" == "maas-training" ]]; then
-            log_warn "${name} belongs to the MAAS demo profile; destroy it from menu 8 before installing the training profile."
+            log_warn "${name} belongs to the MAAS demo profile; destroy it from menu 13 before installing the training profile."
             return 1
         fi
         if [[ "$owner" == "maas-training" && "$expected" == "maas-demo" ]]; then
-            log_warn "${name} belongs to the MAAS training profile; destroy it from menu 8 before installing the demo profile."
+            log_warn "${name} belongs to the MAAS training profile; destroy it from menu 13 before installing the demo profile."
             return 1
         fi
         log_warn "${name} is not owned by the MAAS ${PROFILE:-demo}; refusing to change it."
@@ -88,7 +88,7 @@ maas_read_profile() {
     if [[ -f "$MAAS_SETTINGS" ]]; then
         saved="$(maas_saved_profile)" || return 1
         if [[ -n "${MAAS_PROFILE:-}" && "$MAAS_PROFILE" != "$saved" ]]; then
-            log_warn "MAAS is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${MAAS_PROFILE}'."
+            log_warn "MAAS is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${MAAS_PROFILE}'."
             return 1
         fi
         MAAS_PROFILE="$saved"
@@ -241,7 +241,7 @@ maas_prepare_settings() {
     if [[ -f "$MAAS_SETTINGS" ]]; then
         saved="$(maas_saved_profile)" || return 1
         if [[ -n "${MAAS_PROFILE:-}" && "$MAAS_PROFILE" != "$saved" ]]; then
-            log_warn "MAAS is already configured for the '${saved}' profile; destroy it from menu 8 before switching to '${MAAS_PROFILE}'."
+            log_warn "MAAS is already configured for the '${saved}' profile; destroy it from menu 13 before switching to '${MAAS_PROFILE}'."
             return 1
         fi
         return 0
@@ -406,33 +406,37 @@ EOF
 maas_print_access() {
     if [[ "${PROFILE:-demo}" == "training" ]]; then
         print_section "MAAS training"
-        print_kv "Web UI" "http://${MAAS_IP}:${MAAS_WEB_PORT}/MAAS"
-        print_kv "Admin login" "admin / ${ADMIN_PASSWORD}"
-        print_kv "Version" "MAAS ${MAAS_VERSION} (snap channel ${MAAS_CHANNEL})"
-        print_kv "Machines" "${MACHINES}"
-        print_kv "Participant CSV" "$MAAS_PARTICIPANT_CSV"
-        print_kv "Participant guide" "$MAAS_PARTICIPANT_GUIDE"
-        print_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash   (the CLI profile 'admin' is logged in)"
-        print_kv "Access" "Browsers on this host only; remote browsers need a route to ${SUBNET_PREFIX}.0/24."
+        ui_card_open "MAAS ${MAAS_VERSION}" "training · RUNNING"
+        ui_card_kv "Web UI" "http://${MAAS_IP}:${MAAS_WEB_PORT}/MAAS"
+        ui_card_kv "Admin login" "admin / ${ADMIN_PASSWORD}"
+        ui_card_kv "Version" "MAAS ${MAAS_VERSION} (snap channel ${MAAS_CHANNEL})"
+        ui_card_kv "Machines" "${MACHINES}"
+        ui_card_kv "Participant CSV" "$MAAS_PARTICIPANT_CSV"
+        ui_card_kv "Participant guide" "$MAAS_PARTICIPANT_GUIDE"
+        ui_card_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash  (CLI profile 'admin')"
+        ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
+        ui_card_close
         return 0
     fi
     print_section "MAAS demo"
-    print_kv "Web UI" "http://${MAAS_IP}:${MAAS_WEB_PORT}/MAAS"
-    print_kv "Login" "admin / ${ADMIN_PASSWORD}"
-    print_kv "Version" "MAAS ${MAAS_VERSION} (snap channel ${MAAS_CHANNEL})"
-    print_kv "Machines" "${MACHINES}"
-    print_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash   (the CLI profile 'admin' is logged in)"
-    print_kv "Access" "Browsers on this host only; remote browsers need a route to ${SUBNET_PREFIX}.0/24."
+    ui_card_open "MAAS ${MAAS_VERSION}" "demo · RUNNING"
+    ui_card_kv "Web UI" "http://${MAAS_IP}:${MAAS_WEB_PORT}/MAAS"
+    ui_card_kv "Login" "admin / ${ADMIN_PASSWORD}"
+    ui_card_kv "Version" "MAAS ${MAAS_VERSION} (snap channel ${MAAS_CHANNEL})"
+    ui_card_kv "Machines" "${MACHINES}"
+    ui_card_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash  (CLI profile 'admin')"
+    ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
+    ui_card_close
 }
 
 maas_install() {
     local rc=0 already_configured=false
     if [[ ! -f "$MAAS_SETTINGS" ]] && maas_lxc info "local:${MAAS_VM}" >/dev/null 2>&1; then
-        log_warn "${MAAS_VM} exists but its saved settings are missing; destroy it from menu 8 first."
+        log_warn "${MAAS_VM} exists but its saved settings are missing; destroy it from menu 13 first."
         return 1
     fi
     if [[ ! -f "$MAAS_SETTINGS" ]] && maas_lxc network show "local:${MAAS_NETWORK}" >/dev/null 2>&1; then
-        log_warn "${MAAS_NETWORK} exists but saved MAAS settings are missing; destroy it from menu 8 first."
+        log_warn "${MAAS_NETWORK} exists but saved MAAS settings are missing; destroy it from menu 13 first."
         return 1
     fi
     [[ -f "$MAAS_SETTINGS" ]] && already_configured=true
@@ -442,7 +446,7 @@ maas_install() {
     fi
     (( rc == 0 )) || return 1
     if [[ "$already_configured" == "true" ]]; then
-        log_info "Using saved MAAS profile: ${MAAS_PROFILE} (destroy from menu 8 to switch profiles)."
+        log_info "Using saved MAAS profile: ${MAAS_PROFILE} (destroy from menu 13 to switch profiles)."
     fi
     if [[ "$MAAS_PROFILE" == "training" ]]; then
         maas_read_training_count || return 1

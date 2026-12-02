@@ -118,6 +118,37 @@ ensure_sudo_session() {
     fi
 }
 
+load_host_versions() {
+    local file="${1:-${SCRIPT_DIR}/versions.env}"
+    local line="" key="" value="" override="" lineno=0
+    local line_pattern='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._/:@,+~-]+)$'
+    local value_pattern='^[A-Za-z0-9._/:@,+~-]+$'
+
+    if [[ ! -r "$file" ]]; then
+        log_warn "Cannot read ${file}."
+        exit 1
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineno=$((lineno + 1))
+        [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+        if [[ ! "$line" =~ $line_pattern ]]; then
+            log_warn "${file}:${lineno}: expected KEY=value (uppercase key; no spaces or quotes)."
+            exit 1
+        fi
+        key="${BASH_REMATCH[1]}"
+        value="${BASH_REMATCH[2]}"
+        override="$(printenv "$key" || true)"
+        if [[ -n "$override" ]]; then
+            if [[ ! "$override" =~ $value_pattern ]]; then
+                log_warn "Exported ${key} has an unsupported value."
+                exit 1
+            fi
+            value="$override"
+        fi
+        export "${key}=${value}"
+    done < "$file"
+}
+
 ensure_lxd() {
     local routable_bridge_count="0"
     local storage_count="0"
@@ -127,9 +158,9 @@ ensure_lxd() {
     local target_groups=""
 
     if ! type -P lxd >/dev/null 2>&1 || ! type -P lxc >/dev/null 2>&1; then
-        log_info "Installing LXD..."
-        sudo snap install lxd
-        add_done "LXD installed"
+        log_info "Installing LXD (${HOST_LXD_CHANNEL:?})..."
+        sudo snap install lxd --channel="$HOST_LXD_CHANNEL"
+        add_done "LXD installed (${HOST_LXD_CHANNEL})"
     else
         add_skipped "LXD already installed"
     fi
@@ -202,9 +233,9 @@ ensure_lxd() {
 
 ensure_opentofu() {
     if ! command -v tofu >/dev/null 2>&1; then
-        log_info "Installing OpenTofu..."
-        sudo snap install --classic opentofu
-        add_done "OpenTofu installed"
+        log_info "Installing OpenTofu (${HOST_OPENTOFU_CHANNEL:?})..."
+        sudo snap install --classic opentofu --channel="$HOST_OPENTOFU_CHANNEL"
+        add_done "OpenTofu installed (${HOST_OPENTOFU_CHANNEL})"
     else
         add_skipped "OpenTofu already installed"
     fi
@@ -298,6 +329,7 @@ initialize_tofu() {
 }
 
 main() {
+    load_host_versions "${SCRIPT_DIR}/versions.env"
     detect_target_user
     ensure_sudo_session
     ensure_lxd

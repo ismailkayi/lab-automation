@@ -642,7 +642,7 @@ grep -A2 'action" == "11"' "${REPO_ROOT}/orchestrate.sh" | grep -q cos_install |
     if output="$(COS_PROFILE=demo cos_read_profile 2>&1)"; then
         fail "Switching profiles without destroy must be refused"
     fi
-    assert_contains "$output" "destroy it from menu 8"
+    assert_contains "$output" "destroy it from menu 13"
 
     # Infrastructure uses cos-training and refuses a demo-owned bridge or VM.
     # shellcheck source=/dev/null
