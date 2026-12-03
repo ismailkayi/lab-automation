@@ -4728,12 +4728,14 @@ print_cli_usage() {
     cat <<'EOF'
 Usage:
   ./orchestrate.sh                          Start the interactive lab deployment menu
+  ./orchestrate.sh --remote [user@]host[:port] [remote-opts] [args...]
+                                            Push to a remote Ubuntu server, run there & pull ./output/
   ./orchestrate.sh --preflight              Run read-only host, firewall and allowlist checks
   ./orchestrate.sh --preflight --skip-network
                                             Run host/LXD/KVM checks without network probes
   ./orchestrate.sh --progress               Show live student lab status & readiness table
   ./orchestrate.sh --cards [--pro-tokens FILE] [--host-address HOST]
-                                            Generate/refresh participant cards for all training labs
+                                            Generate/refresh participant cards & kits for training labs
   ./orchestrate.sh --start <target>         Start <lab>, <prefix>, service, or 'all'
   ./orchestrate.sh --stop <target>          Stop <lab>, <prefix>, service, or 'all'
   ./orchestrate.sh --cache [enable|warm|warm-snaps|status|disable|purge]
@@ -4747,6 +4749,11 @@ main() {
 
     if (( $# > 0 )); then
         case "$1" in
+            --remote)
+                shift
+                run_remote_orchestrate "$@"
+                exit $?
+                ;;
             --preflight | --check)
                 shift
                 run_preflight "$@"
@@ -4847,6 +4854,7 @@ source "${SCRIPT_DIR}/scripts/preflight.sh"
 source "${SCRIPT_DIR}/scripts/power_management.sh"
 source "${SCRIPT_DIR}/scripts/pkg_cache.sh"
 source "${SCRIPT_DIR}/scripts/dr_demo.sh"
+source "${SCRIPT_DIR}/scripts/remote.sh"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"

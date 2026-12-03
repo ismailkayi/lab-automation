@@ -37,6 +37,7 @@ also deploys:
 - [Requirements](#requirements)
 - [Install and Prepare the Host](#install-and-prepare-the-host)
 - [Quick Start](#quick-start)
+- [Remote Host Execution (`--remote`)](#remote-host-execution---remote)
 - [Full and Training Deployments](#full-and-training-deployments)
 - [Lab Names and Isolation](#lab-names-and-isolation)
 - [Deploy Multiple Identical Labs](#deploy-multiple-identical-labs)
@@ -327,6 +328,54 @@ For a first deployment:
 Screenshots may differ slightly as menu options evolve.
 
 ![Main menu](docs/images/main-menu.png)
+
+## Remote Host Execution (`--remote`)
+
+When a partner or customer provides an unconfigured Ubuntu Server over SSH, you
+do not need to clone the repository or install LXD, OpenTofu, or Ansible on your
+laptop. Run `--remote` directly from your local machine (requires only `ssh` and
+`tar`):
+
+```bash
+# Open the interactive menu on a remote Ubuntu Server (auto-syncs & auto-preps if needed)
+./orchestrate.sh --remote ubuntu@203.0.113.50
+
+# With a custom SSH private key, port, or bastion ProxyJump
+./orchestrate.sh --remote ubuntu@203.0.113.50:2222 -i ~/.ssh/partner_ed25519 -J jump@bastion.example.com
+
+# Run non-interactive checks, progress probes, or card generation with a local Pro tokens file
+./orchestrate.sh --remote ubuntu@203.0.113.50 --preflight
+./orchestrate.sh --remote ubuntu@203.0.113.50 --progress
+./orchestrate.sh --remote ubuntu@203.0.113.50 --cards --pro-tokens ~/pro-tokens.txt
+
+# Pull the latest ./output/ deliverables without opening the menu
+./orchestrate.sh --remote ubuntu@203.0.113.50 --pull-only
+```
+
+How `--remote` works:
+
+1. **Multiplexed SSH & non-root safety:** connects over a temporary
+   `ControlMaster` socket (prompting at most once) and refuses `root@` logins up
+   front so state and SSH keys belong to a regular sudo user (`ubuntu@`).
+2. **Clean code push:** streams only the orchestrator code (`orchestrate.sh`,
+   `prep_host.sh`, `versions.env`, `main.tf`, `.terraform.lock.hcl`,
+   `playbooks/`, `scripts/`) into `~/lab-automation` on the remote host without
+   touching remote OpenTofu state, inventories, or existing outputs.
+3. **Automatic first-run host preparation:** if LXD, OpenTofu, Ansible, or
+   `~/.ssh/id_rsa_lab` is missing on the remote server (or `--prep` is passed),
+   runs `./prep_host.sh` automatically and refreshes the SSH session so new
+   `lxd` group membership takes effect immediately.
+4. **Disconnect-safe interactive `tmux`:** interactive menu runs attach to a
+   persistent `tmux` session (`lab-automation`) on the remote server (`--no-tmux`
+   disables this). If laptop Wi-Fi or VPN drops mid-deployment, the remote run
+   continues uninterrupted and re-running the same `--remote` command reattaches
+   to it.
+5. **Automatic deliverable download & tunnel prefill:** sets `TB_HOST_ADDRESS`
+   and `TB_HOST_USER` to the remote SSH endpoint automatically, securely stages
+   and deletes any local `--pro-tokens` file, and downloads the remote
+   `./output/` tree (`student-kits/`, `student-cards/`, `instructor/`,
+   `shared-services/`) into `./remote-outputs/<host>/` (`0700`, gitignored) on
+   your laptop.
 
 ## Full and Training Deployments
 
@@ -1639,11 +1688,13 @@ sharing logs.
 | `scripts/power_management.sh` | Per-lab, prefix and service Start/Stop power control (`menu 13 > 3` / `--start` / `--stop`) |
 | `scripts/pkg_cache.sh` | Automatic background APT cacher (`Proxy-Auto-Detect` `DIRECT` fallback), LXD image warmup and snap blob cache (`--cache`) |
 | `scripts/dr_demo.sh` | Turnkey 2-Site MicroCloud DR demo (menu 2) and non-destructive Demo Reset (`menu 13 > 4` / `--reset-demos`) |
+| `scripts/remote.sh` | SSH Push & Remote Agent mode (`--remote [user@]host[:port]`) with auto-prep, `tmux` protection, and local `./remote-outputs/` sync |
 | `CHANGELOG.md` | Release history and versioned feature summary |
 | `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |
 | `output/` | Generated student kits, access cards, instructor CSVs & service guides at runtime (gitignored; override via `LAB_OUTPUT_DIR`) |
+| `remote-outputs/` | Pulled `./output/` mirrors per remote Ubuntu server when using `--remote` (gitignored) |
 | `terraform.tfstate.d/` | Per-workspace OpenTofu state generated at runtime |
 | `inventory_<workspace>.yaml` | Per-lab Ansible inventory generated at runtime |
 

@@ -6,6 +6,8 @@ All notable changes to Canonical Lab Automation are documented in this file.
 
 ### Added
 
+- **Remote Host Execution Mode (`./orchestrate.sh --remote [user@]host[:port]`)**
+  - Push-and-run remote orchestration (`scripts/remote.sh`) requiring only `ssh` and `tar` on the instructor's laptop: streams a clean code bundle to `~/lab-automation` on a remote Ubuntu Server, auto-runs `./prep_host.sh` and refreshes `lxd` group membership on first use, wraps interactive menus in a disconnect-safe remote `tmux` session, stages/cleans local `--pro-tokens` files, pre-fills `TB_HOST_ADDRESS` / `TB_HOST_USER` in generated kits, and automatically downloads `./output/` into `./remote-outputs/<host>/` (`0700`, gitignored).
 - **Quick SSH & Tunnel Helpers Inside Participant Kits (`connect.sh` & `connect.ps1`)**
   - Each `<lab>-kit.zip` now includes pre-populated `connect.sh` (Linux / macOS / WSL, `0755`) and `connect.ps1` (Windows PowerShell, `0644`) helpers with `list`, `check`, `ssh <node>` (and node-alias shorthands), `tunnel` (`sshuttle` or `127.0.0.1:1080` SOCKS5), and `reset-keys` commands, automatic SSH key permission repair (`chmod 600` / `icacls`), `IdentitiesOnly=yes`, and an isolated kit-local `known_hosts` file.
 
