@@ -107,6 +107,7 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     [[ -f "$DR_DEMO_GUIDE" && "$(stat -c %a "$DR_DEMO_GUIDE")" == "600" ]] ||
         fail "Walkthrough guide must be written with 0600 permissions"
     assert_contains "$(cat "$DR_DEMO_GUIDE")" "Planned zero-data-loss switchover"
+    assert_contains "$(cat "$DR_DEMO_GUIDE")" "dr-vm"
 )
 
 # 3. Demo Reset restores MAAS/COS/Landscape demos and fails back Site B -> Site A, while ignoring Training profiles.

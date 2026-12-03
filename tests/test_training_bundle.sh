@@ -190,6 +190,12 @@ EOF
         esac
     }
     landscape_ip() { echo "10.0.0.50"; }
+    SSH_KEY_PATH="$TMP/test_id_rsa_lab"
+    printf 'PRIVATE-SSH-KEY-FOR-KIT\n' > "$SSH_KEY_PATH"
+    chmod 600 "$SSH_KEY_PATH"
+    LANDSCAPE_CA_FILE="$TMP/landscape-ca.pem"
+    printf 'BEGIN-CA-CERT\n' > "$LANDSCAPE_CA_FILE"
+    printf '#!/bin/bash\necho register\n' > "$LANDSCAPE_REGISTER_SCRIPT"
     TB_HOST_USER="labadmin"
     TB_HOST_ADDRESS="203.0.113.10"
 
@@ -197,22 +203,43 @@ EOF
 
     [[ "$(stat -c %a "$TRAINING_ACCESS_DIR")" == "700" ]] || fail "Access dir must be 700"
     [[ "$(stat -c %a "$TRAINING_CARDS_DIR")" == "700" ]] || fail "Cards dir must be 700"
+    [[ "$(stat -c %a "$(tb_kits_dir)")" == "700" ]] || fail "Kits dir must be 700"
     [[ "$(stat -c %a "$TRAINING_INSTRUCTOR_SUMMARY")" == "600" ]] || fail "Instructor summary must be 600"
     summary="$(cat "$TRAINING_INSTRUCTOR_SUMMARY")"
     assert_contains "$summary" "CmAdminSecret999"
     assert_contains "$summary" "CosAdminSecret999"
     assert_contains "$summary" "MaasAdminSecret999"
+    assert_contains "$summary" "Participant kits: $(tb_kits_dir)"
     assert_contains "$summary" "sshuttle -r labadmin@203.0.113.10 10.0.0.0/24 172.30.1.0/24 172.30.2.0/24 172.30.3.0/24 172.30.4.0/24 172.31.0.0/24 172.31.1.0/24 172.31.2.0/24"
 
     for s in student01 student02 student03 student04; do
         card="$TRAINING_CARDS_DIR/${s}.txt"
+        kit="$(tb_kits_dir)/${s}-kit.zip"
         [[ "$(stat -c %a "$card")" == "600" ]] || fail "Card ${s} must be 600"
+        [[ "$(stat -c %a "$kit")" == "600" ]] || fail "Kit ${s}-kit.zip must be 600"
         body="$(cat "$card")"
         assert_not_contains "$body" "CmAdminSecret999"
         assert_not_contains "$body" "KcAdminSecret999"
         assert_not_contains "$body" "CosAdminSecret999"
         assert_not_contains "$body" "MaasAdminSecret999"
     done
+
+    python3 - "$(tb_kits_dir)/student01-kit.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    modes = {zi.filename: (zi.external_attr >> 16) & 0o777 for zi in zf.infolist()}
+    assert modes["student01-kit/student01-access-card.txt"] == 0o600, modes
+    assert modes["student01-kit/id_rsa_lab"] == 0o600, modes
+    assert modes["student01-kit/register-node.sh"] == 0o755, modes
+    assert modes["student01-kit/landscape-server-ca.pem"] == 0o644, modes
+    assert modes["student01-kit/otelcol-cos.yaml"] == 0o644, modes
+    otel = zf.read("student01-kit/otelcol-cos.yaml").decode()
+    assert 'lab_id: "student01"' in otel, otel
+    for name in zf.namelist():
+        text = zf.read(name).decode()
+        for secret in ("CmAdminSecret999", "KcAdminSecret999", "CosAdminSecret999", "MaasAdminSecret999"):
+            assert secret not in text, f"Secret {secret} leaked in {name}"
+PY
 
     # DR pairing + SSH tunnel CIDRs (own + partner uplink + mgmt + shared services) + MAAS slots.
     card1="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
@@ -253,10 +280,11 @@ EOF
         fail "Invalid Ubuntu Pro token characters must fail"
     fi
 
-    # Stale cards from earlier larger runs are cleaned up when regenerating for fewer labs.
-    touch "$TRAINING_CARDS_DIR/stale99.txt"
+    # Stale cards & zip kits from earlier larger runs are cleaned up when regenerating for fewer labs.
+    touch "$TRAINING_CARDS_DIR/stale99.txt" "$(tb_kits_dir)/stale99-kit.zip"
     TB_PRO_TOKENS_FILE="" tb_write_access_cards
-    [[ ! -e "$TRAINING_CARDS_DIR/stale99.txt" ]] || fail "Stale access cards must be removed"
+    [[ ! -e "$TRAINING_CARDS_DIR/stale99.txt" && ! -e "$(tb_kits_dir)/stale99-kit.zip" ]] ||
+        fail "Stale access cards and kits must be removed"
 )
 
 # 6. Prefix validation & Cluster Manager prefix mismatch protection.

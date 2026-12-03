@@ -336,24 +336,30 @@ PY
             return 0
         fi
         case "$inst" in
-            group1-*) echo "0|snaps only|awaiting init" ;;
-            group2-*) echo "1|ONLINE (3/3 mbr)|UPLINK+fwd, 2 inst" ;;
-            snap-*)   echo "1|Ready (1/1 nodes)|3 default pods" ;;
-            *)        echo "0|not installed|awaiting setup" ;;
+            group1-*) echo "0|snaps only|awaiting init|none|none" ;;
+            group2-*) echo "1|ONLINE (3/3 mbr)|UPL+fwd,2i,DR+CM|replicator|enrolled" ;;
+            snap-*)   echo "1|Ready (1/1 nodes)|3 default pods|-|-" ;;
+            *)        echo "0|not installed|awaiting setup|-|-" ;;
         esac
     }
     prog_out="$(lab_student_progress)"
     for text in "Student Lab Status & Progress" \
         "┌─ Live Classroom Status  [5 labs · 3 running · 2 stopped]" \
         "│  group1      MC training   1/2 part  snaps only           awaiting init      0/1 detach" \
-        "│  group2      MC training   1/1 up    ONLINE (3/3 mbr)     UPLINK+fwd, 2 inst 1/1 attach" \
+        "│  group2      MC training   1/1 up    ONLINE (3/3 mbr)     UPL+fwd,2i,DR+CM   1/1 attach" \
         "│  group10     MC training   0/0 none  no VMs               -                  -" \
         "│  snap        K8s Snap      1/1 up    Ready (1/1 nodes)    3 default pods     0/1 detach" \
         "Total labs                     5 (3 running, 2 stopped)" \
         "Healthy clusters               2 / 5" \
-        "Ubuntu Pro attached VMs        1"; do
+        "DR / Cluster Manager           1 DR linked, 1 CM enrolled" \
+        "Ubuntu Pro attached VMs        1" \
+        "Progress CSV                   ${LAB_OVERVIEW_DIR/#"$HOME"/\~}/student-progress.csv"; do
         assert_contains "$prog_out" "$text"
     done
+    [[ "$(stat -c %a "$LAB_OVERVIEW_DIR/student-progress.csv")" == "600" ]] ||
+        fail "student-progress.csv must be owner-only (0600)"
+    assert_contains "$(cat "$LAB_OVERVIEW_DIR/student-progress.csv")" \
+        '"group2","MC training","1/1 up","1","ONLINE (3/3 mbr)","UPL+fwd,2i,DR+CM","replicator","enrolled","1","1/1 attach"'
 
     # Submenu option 2 runs progress; option 3 runs both details and progress.
     sub_out="$(LAB_OVERVIEW_FORCE_MENU=1 lab_overview_menu <<< "2")"

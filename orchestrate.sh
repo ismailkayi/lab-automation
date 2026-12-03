@@ -3710,7 +3710,7 @@ destroy_workspace_by_name() {
         if tofu workspace list 2>/dev/null | sed 's/^[*[:space:]]*//' | grep -Eq "^${env_prefix}_training-"; then
             tb_write_access_cards || log_warn "Could not refresh access card for ${env_prefix}."
         else
-            rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt"
+            rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt" "$(tb_kits_dir)/${env_prefix}-kit.zip"
         fi
     fi
 
@@ -3972,7 +3972,7 @@ environment_management_menu() {
             4) reset_all_demos || return $? ;;
             5)
                 tb_write_access_cards || return $?
-                log_success "Participant access cards written to ${TRAINING_CARDS_DIR}"
+                log_success "Participant access cards & kits written to ${TRAINING_CARDS_DIR} and $(tb_kits_dir)"
                 ;;
             6) run_preflight || return $? ;;
             7) destroy_menu || return $? ;;
@@ -4699,6 +4699,7 @@ if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
     if tb_write_access_cards; then
         print_section "Participant Access Cards"
         print_kv "Cards directory" "$TRAINING_CARDS_DIR"
+        print_kv "Participant kits" "$(tb_kits_dir)"
         print_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
     else
         log_warn "Could not update participant access cards. Run './orchestrate.sh --cards' to retry."

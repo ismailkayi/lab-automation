@@ -1212,7 +1212,11 @@ environment on one host in a single unattended run:
      node IPs, SSH command, ready-to-run `sshuttle` (Linux/macOS) and `ssh -D`
      SOCKS5 (Windows/any OS) tunnel commands, OVN uplink values, DR partner,
      personal Ubuntu Pro token (when supplied), and logins/commands for every
-     installed shared service (never includes service admin passwords).
+     installed shared service (never includes service admin passwords);
+   - `kits/<lab>-kit.zip`: a single ready-to-send archive per participant
+     bundling `<lab>-access-card.txt`, `id_rsa_lab` (`0600`), and any active
+     training-service helper files (`register-node.sh`, `landscape-server-ca.pem`,
+     and pre-filled `otelcol-cos.yaml`).
 
 To regenerate access cards later (for example after adding another service,
 setting a public host IP, or embedding Ubuntu Pro tokens from a private
@@ -1254,9 +1258,12 @@ power, reset, card, preflight, and teardown actions into one submenu:
 2. **Student lab status & progress** (also available directly via
    `./orchestrate.sh --progress`): probes all participant labs in parallel and
    prints a live readiness card with VM counts, MicroCloud/Kubernetes cluster
-   health and joined member counts, OVN uplink/workload summary, and how many
-   VMs are currently attached to Ubuntu Pro (useful both after self-paced labs
-   and at Wrap-Up to verify `sudo pro detach`).
+   health and joined member counts, OVN uplink/workload summary, **DR
+   cluster-link/replicator** and **Cluster Manager enrollment** badges (`DR`,
+   `CM`), and how many VMs are currently attached to Ubuntu Pro (useful both
+   after self-paced labs and at Wrap-Up to verify `sudo pro detach`). Every run
+   also writes an owner-only completion report to
+   `~/.local/state/lab-automation/lab-overview/student-progress.csv`.
 
 ![Student lab status and progress](docs/images/student-progress.png)
 
@@ -1318,8 +1325,9 @@ pre-sales and instructor DR demonstrations:
 - **2-Site MicroCloud DR Demo (`sitea` + `siteb`):** deploys two 3-node
   MicroCloud clusters (`sitea_microcloud` and `siteb_microcloud`), configures a
   bidirectional cluster link (`dr-link`), creates the replicated project
-  `dr-demo` (`leader` on `sitea`, `standby` on `siteb`), launches a live
-  timestamp workload (`dr-app` + custom Ceph volume `appdata`), configures the
+  `dr-demo` (`leader` on `sitea`, `standby` on `siteb`), launches both a live
+  **virtual machine (`dr-vm`)** (when nested KVM is available) and a timestamp
+  **container + custom Ceph volume (`dr-app` + `appdata`)**, configures the
   `to-site-b` replicator on a **5-minute cron schedule (`schedule=*/5 * * * *`)**
   for all instances (VMs and containers) and custom volumes in `dr-demo`, runs
   an immediate initial sync, and writes a step-by-step live switchover/failover
@@ -1621,6 +1629,7 @@ sharing logs.
 | `scripts/power_management.sh` | Per-lab, prefix and service Start/Stop power control (`menu 13 > 3` / `--start` / `--stop`) |
 | `scripts/pkg_cache.sh` | Automatic background APT cacher (`Proxy-Auto-Detect` `DIRECT` fallback), LXD image warmup and snap blob cache (`--cache`) |
 | `scripts/dr_demo.sh` | Turnkey 2-Site MicroCloud DR demo (menu 2) and non-destructive Demo Reset (`menu 13 > 4` / `--reset-demos`) |
+| `CHANGELOG.md` | Release history and versioned feature summary |
 | `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |

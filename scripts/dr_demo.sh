@@ -138,20 +138,20 @@ lxc auth group permission add dr-link project "$proj" can_edit 2>/dev/null || tr
         fi
     fi
 
-    # 5. Sample workload on Site A ('dr-app' container + custom Ceph volume 'appdata' writing timestamps)
+    # 5. Sample workloads on Site A ('dr-app' container + custom Ceph volume 'appdata', plus 'dr-vm' nested VM when KVM is present)
     if [[ "${DR_DEMO_RESET_CLEAN:-0}" == "1" ]]; then
         local purge_extra_script='
 set -euo pipefail
 proj="$1"
 for inst in $(lxc list --format csv -c n --project "$proj"); do
-    [[ "$inst" == "dr-app" || -z "$inst" ]] && continue
+    [[ "$inst" == "dr-app" || "$inst" == "dr-vm" || -z "$inst" ]] && continue
     lxc delete --force "$inst" --project "$proj" </dev/null
 done
 '
         dr_demo_run "$node_a" bash -c "$purge_extra_script" _ "$DR_PROJECT" || return 1
         dr_demo_run "$node_b" bash -c "$purge_extra_script" _ "$DR_PROJECT" || return 1
     fi
-    log_info "Ensuring demo workload (dr-app + custom Ceph volume appdata) in project '${DR_PROJECT}' on ${DR_SITE_A_PREFIX}..."
+    log_info "Ensuring demo workloads (dr-app + Ceph volume appdata + dr-vm) in project '${DR_PROJECT}' on ${DR_SITE_A_PREFIX}..."
     local workload_script='
 set -euo pipefail
 proj="$1"; img="$2"
@@ -173,6 +173,18 @@ if ! systemctl is-active --quiet dr-ts.service; then
     systemd-run --unit=dr-ts sh -c "while true; do date -Is >> /data/ts.log; sleep 5; done" >/dev/null 2>&1 || true
 fi
 '\'' </dev/null
+
+if [[ -e /dev/kvm ]]; then
+    if ! lxc info dr-vm --project "$proj" >/dev/null 2>&1; then
+        lxc launch "$img" dr-vm --vm -c limits.cpu=1 -c limits.memory=1GiB --project "$proj" </dev/null
+    elif [[ "$(lxc list ^dr-vm$ -c s -f csv --project "$proj")" != "RUNNING" ]]; then
+        lxc start dr-vm --project "$proj" </dev/null
+    fi
+    for _ in {1..36}; do
+        lxc exec dr-vm --project "$proj" -- true </dev/null >/dev/null 2>&1 && break
+        sleep 2
+    done
+fi
 '
     dr_demo_run "$node_a" bash -c "$workload_script" _ "$DR_PROJECT" "${UBUNTU_IMAGE:?}" || return 1
 
@@ -180,7 +192,7 @@ fi
     log_info "Running replication sync (to-site-b) so ${DR_SITE_B_PREFIX} holds an up-to-date standby replica..."
     dr_demo_run "$node_a" lxc replicator set to-site-b 'schedule=*/5 * * * *' --project "$DR_PROJECT" || return 1
     dr_demo_run "$node_a" lxc replicator run to-site-b --project "$DR_PROJECT" || return 1
-    log_success "2-Site DR replication is active: ${DR_SITE_A_PREFIX} (leader, dr-app RUNNING) -> ${DR_SITE_B_PREFIX} (standby, synced)."
+    log_success "2-Site DR replication is active: ${DR_SITE_A_PREFIX} (leader, dr-app + dr-vm RUNNING) -> ${DR_SITE_B_PREFIX} (standby, synced)."
 }
 
 dr_demo_write_walkthrough() {
@@ -216,8 +228,8 @@ EOF
    lxc exec local:${DR_SITE_A_WS//_/-}-node-1 -- bash
    lxc cluster link list
    lxc replicator info to-site-b --project ${DR_PROJECT}
-   lxc list --project ${DR_PROJECT}                 # dr-app RUNNING on Site A
-   lxc list site-b: --project ${DR_PROJECT}         # dr-app STOPPED standby copy on Site B
+   lxc list --project ${DR_PROJECT}                 # dr-app + dr-vm RUNNING on Site A
+   lxc list site-b: --project ${DR_PROJECT}         # dr-app + dr-vm STOPPED standby copies on Site B
 
 2. Planned zero-data-loss switchover (Site A -> Site B):
    lxc stop --all --project ${DR_PROJECT}
@@ -226,6 +238,7 @@ EOF
    lxc project promote-replica site-b:${DR_PROJECT}
    lxc start --all site-b: --project ${DR_PROJECT}
    lxc exec site-b:dr-app --project ${DR_PROJECT} -- tail -n 3 /data/ts.log
+   lxc list site-b: --project ${DR_PROJECT}         # dr-vm & dr-app now RUNNING on Site B
 
 3. Reset back to initial state after the demo (from the lab host):
    ./orchestrate.sh --reset-demos
@@ -236,7 +249,7 @@ EOF
     ui_card_open "MicroCloud 2-Site DR" "sitea -> siteb · RUNNING"
     ui_card_kv "Primary (leader)" "${DR_SITE_A_WS} (https://${ip_a}:8443)"
     ui_card_kv "Secondary (standby)" "${DR_SITE_B_WS} (https://${ip_b}:8443)"
-    ui_card_kv "Replicated project" "${DR_PROJECT} (dr-app + Ceph volume appdata)"
+    ui_card_kv "Replicated project" "${DR_PROJECT} (dr-vm + dr-app + Ceph volume appdata)"
     if (( with_cm == 1 )) && [[ -n "$cm_url" ]]; then
         ui_card_kv "Cluster Manager" "${cm_url} (both sites enrolled)"
     fi

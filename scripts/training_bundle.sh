@@ -6,7 +6,12 @@
 
 TRAINING_ACCESS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/training-access"
 TRAINING_CARDS_DIR="${TRAINING_ACCESS_DIR}/cards"
+TRAINING_KITS_DIR=""
 TRAINING_INSTRUCTOR_SUMMARY="${TRAINING_ACCESS_DIR}/instructor-summary.txt"
+
+tb_kits_dir() {
+    echo "${TRAINING_KITS_DIR:-${TRAINING_ACCESS_DIR}/kits}"
+}
 
 tb_lxc() { lxc --project default "$@" </dev/null; }
 
@@ -353,6 +358,75 @@ tb_k8s_node_role() {
 # Generates instructor-summary.txt and one self-contained access card per training participant
 # under cards/, covering MicroCloud Training, Canonical K8s Snap Training, Canonical K8s Juju
 # Training, or any combination of those labs for the same participant prefix.
+# Builds a single self-contained, owner-only <lab>-kit.zip containing the participant's
+# access card, lab SSH private key (mode 0600 inside zip), and any active training-service
+# helper files (Landscape register-node.sh + CA cert, pre-filled COS otelcol config).
+tb_build_participant_kit() {
+    local lab="$1" card_path="$2" zip_path="$3" has_mc="$4" ls_active="$5" cos_ip="$6" cos_rw="$7"
+    local ssh_key="${SSH_KEY_PATH:-$HOME/.ssh/id_rsa_lab}"
+    local ls_script="" ls_ca=""
+
+    if [[ -n "$has_mc" && -n "$ls_active" ]]; then
+        [[ -f "${LANDSCAPE_REGISTER_SCRIPT:-}" ]] && ls_script="$LANDSCAPE_REGISTER_SCRIPT"
+        [[ -f "${LANDSCAPE_CA_FILE:-}" ]] && ls_ca="$LANDSCAPE_CA_FILE"
+    fi
+
+    python3 - "$lab" "$card_path" "$zip_path" "$ssh_key" "$has_mc" "$ls_script" "$ls_ca" "$cos_ip" "$cos_rw" <<'PY'
+import os, sys, time, zipfile
+
+lab, card_path, zip_path, ssh_key, has_mc, ls_script, ls_ca, cos_ip, cos_rw = sys.argv[1:10]
+root = f"{lab}-kit"
+now = time.localtime()[:6]
+
+def add_bytes(zf, arcname, data, mode):
+    zi = zipfile.ZipInfo(f"{root}/{arcname}", date_time=now)
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.create_system = 3  # Unix permissions preserved on unzip
+    zi.external_attr = ((0o100000 | mode) & 0xFFFF) << 16
+    zf.writestr(zi, data)
+
+def add_file(zf, arcname, src_path, mode):
+    with open(src_path, "rb") as fh:
+        add_bytes(zf, arcname, fh.read(), mode)
+
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    add_file(zf, f"{lab}-access-card.txt", card_path, 0o600)
+    if ssh_key and os.path.isfile(ssh_key) and os.access(ssh_key, os.R_OK):
+        add_file(zf, "id_rsa_lab", ssh_key, 0o600)
+    if has_mc and ls_script and os.path.isfile(ls_script):
+        add_file(zf, "register-node.sh", ls_script, 0o755)
+    if has_mc and ls_ca and os.path.isfile(ls_ca):
+        add_file(zf, "landscape-server-ca.pem", ls_ca, 0o644)
+    if has_mc and cos_ip and cos_rw:
+        otel_cfg = f"""receivers:
+  hostmetrics:
+    collection_interval: 15s
+    scrapers:
+      cpu: {{metrics: {{system.cpu.utilization: {{enabled: true}}}}}}
+      load: {{}}
+      memory: {{metrics: {{system.memory.utilization: {{enabled: true}}}}}}
+      filesystem: {{metrics: {{system.filesystem.utilization: {{enabled: true}}}}}}
+      network: {{}}
+processors:
+  batch: {{}}
+exporters:
+  prometheusremotewrite:
+    endpoint: "{cos_rw}"
+    external_labels:
+      lab_id: "{lab}"
+      node: "__NODE_NAME__"
+service:
+  pipelines:
+    metrics:
+      receivers: [hostmetrics]
+      processors: [batch]
+      exporters: [prometheusremotewrite]
+"""
+        add_bytes(zf, "otelcol-cos.yaml", otel_cfg.encode("utf-8"), 0o644)
+os.chmod(zip_path, 0o600)
+PY
+}
+
 tb_write_access_cards() {
     local labs=() entry="" lab="" workspace="" scenario="" mode=""
     local participants=() mc_labs=() mc_workspaces=() snap_count=0 juju_count=0
@@ -373,10 +447,13 @@ tb_write_access_cards() {
         tb_load_pro_tokens "$TB_PRO_TOKENS_FILE" pro_tokens || return 1
     fi
 
+    local kits_dir=""
+    kits_dir="$(tb_kits_dir)"
+
     umask 077
-    mkdir -p "$TRAINING_ACCESS_DIR" "$TRAINING_CARDS_DIR" || return 1
-    chmod 700 "$TRAINING_ACCESS_DIR" "$TRAINING_CARDS_DIR" || return 1
-    rm -f -- "${TRAINING_CARDS_DIR}"/*.txt || return 1
+    mkdir -p "$TRAINING_ACCESS_DIR" "$TRAINING_CARDS_DIR" "$kits_dir" || return 1
+    chmod 700 "$TRAINING_ACCESS_DIR" "$TRAINING_CARDS_DIR" "$kits_dir" || return 1
+    rm -f -- "${TRAINING_CARDS_DIR}"/*.txt "${kits_dir}"/*-kit.zip || return 1
 
     mapfile -t labs < <(lab_overview_list_labs)
     for entry in "${labs[@]}"; do
@@ -494,6 +571,7 @@ tb_write_access_cards() {
         echo "Participants:     ${#participants[@]} (MicroCloud: ${#mc_labs[@]}, K8s Snap: ${snap_count}, K8s Juju: ${juju_count})"
         echo "Participant labs: ${#all_training_ws[@]}"
         echo "Access cards dir: ${TRAINING_CARDS_DIR}"
+        echo "Participant kits: ${kits_dir}"
         if (( ${#all_cidrs[@]} > 0 )); then
             echo "SSH tunnel (all): sshuttle -r ${host_user}@${host_addr} ${all_cidrs[*]}"
         fi
@@ -843,6 +921,8 @@ tb_write_access_cards() {
             fi
         } > "$card"
         chmod 600 "$card"
+        tb_build_participant_kit "$lab" "$card" "${kits_dir}/${lab}-kit.zip" \
+            "${mc_ws_map[$lab]:-}" "$ls_email" "$cos_ip" "$cos_rw" || return 1
     done
 }
 
@@ -942,6 +1022,7 @@ training_bundle_install() {
     ui_card_open "Classroom Access Files" "${TB_LAB_COUNT} labs ready"
     ui_card_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
     ui_card_kv "Participant cards" "$TRAINING_CARDS_DIR"
+    ui_card_kv "Participant kits" "$(tb_kits_dir)"
     ui_card_close
     log_success "Complete training environment is ready."
 }
@@ -983,7 +1064,7 @@ EOF
 
     if (( cards_only == 1 )); then
         tb_write_access_cards || return 1
-        log_success "Participant access cards written to ${TRAINING_CARDS_DIR}"
+        log_success "Participant access cards & kits written to ${TRAINING_CARDS_DIR} and $(tb_kits_dir)"
     else
         training_bundle_install
     fi

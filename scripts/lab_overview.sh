@@ -463,7 +463,12 @@ lab_overview() {
     print_section "Export"
     print_kv "CSV (all labs)" "$csv"
     if [[ -d "${TRAINING_CARDS_DIR:-}" ]] && compgen -G "${TRAINING_CARDS_DIR}/*.txt" >/dev/null; then
-        print_kv "Access cards" "$TRAINING_CARDS_DIR"
+        print_kv "Access cards" "${TRAINING_CARDS_DIR/#"$HOME"/\~}"
+    fi
+    local kits_dir=""
+    kits_dir="$(tb_kits_dir 2>/dev/null || true)"
+    if [[ -n "$kits_dir" && -d "$kits_dir" ]] && compgen -G "${kits_dir}/*-kit.zip" >/dev/null; then
+        print_kv "Participant kits" "${kits_dir/#"$HOME"/\~}"
     fi
 }
 
@@ -493,18 +498,18 @@ import json, shutil, subprocess, sys
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=8)
 if shutil.which("microcloud") is None and run(["snap", "list", "microcloud"]).returncode != 0:
-    print("0|not installed|awaiting Lab 1")
+    print("0|not installed|awaiting Lab 1|none|none")
     sys.exit(0)
 cl = run(["lxc", "cluster", "list", "--format", "json"])
 if cl.returncode != 0:
-    print("0|snaps only|awaiting init")
+    print("0|snaps only|awaiting init|none|none")
     sys.exit(0)
 try:
     members = json.loads(cl.stdout)
 except Exception:
     members = []
 if not members:
-    print("0|snaps only|awaiting init")
+    print("0|snaps only|awaiting init|none|none")
     sys.exit(0)
 online = sum(1 for m in members if str(m.get("status", "")).upper() == "ONLINE")
 total = len(members)
@@ -527,7 +532,34 @@ if inst_out.returncode == 0:
         inst_cnt = len(json.loads(inst_out.stdout))
     except Exception:
         inst_cnt = 0
-print(f"{healthy}|{cluster_str}|{ovn_str}, {inst_cnt} inst")
+
+dr_status = "none"
+lk_out = run(["lxc", "cluster", "link", "list", "--format", "json"])
+if lk_out.returncode == 0 and lk_out.stdout.strip():
+    try:
+        links = json.loads(lk_out.stdout) or []
+        if links:
+            used = " ".join(" ".join(l.get("used_by") or []) for l in links)
+            dr_status = "replicator" if "/replicators/" in used else "linked"
+    except Exception:
+        pass
+
+cm_status = "none"
+cm_out = run(["microcloud", "cluster-manager", "show"])
+if cm_out.returncode == 0 and "addresses:" in cm_out.stdout and "\n- " in cm_out.stdout:
+    cm_status = "enrolled"
+
+tags = []
+if dr_status != "none":
+    tags.append("DR")
+if cm_status == "enrolled":
+    tags.append("CM")
+if tags:
+    short_ovn = "UPL+fwd" if ovn_str == "UPLINK+fwd" else ("UPL" if ovn_str == "UPLINK" else "noUPL")
+    detail_str = f"{short_ovn},{inst_cnt}i,{"+".join(tags)}"
+else:
+    detail_str = f"{ovn_str}, {inst_cnt} inst"
+print(f"{healthy}|{cluster_str}|{detail_str}|{dr_status}|{cm_status}")
 '
 
 LAB_PROGRESS_K8S_SNAP_PY='
@@ -582,7 +614,7 @@ lab_probe_single_student() {
     local nodes=() node_line="" short_node="" status="" probe_target=""
     local total_vms=0 running_vms=0 vm_col="" kind_col=""
     local pro_attached=0 pro_checked=0 pro_res="" pro_col="-"
-    local probe_out="" healthy=0 cluster_col="-" detail_col="-"
+    local probe_out="" healthy=0 cluster_col="-" detail_col="-" dr_col="-" cm_col="-"
 
     case "${scenario}:${mode}" in
         microcloud:training) kind_col="MC training" ;;
@@ -613,11 +645,11 @@ lab_probe_single_student() {
     done
 
     if (( total_vms == 0 )); then
-        printf '%s|%s|0/0 none|0|no VMs|-|0|-\n' "$lab" "$kind_col"
+        printf '%s|%s|0/0 none|0|no VMs|-|-|-|0|-\n' "$lab" "$kind_col"
         return 0
     fi
     if (( running_vms == 0 )); then
-        printf '%s|%s|0/%d off|0|stopped|-|0|-\n' "$lab" "$kind_col" "$total_vms"
+        printf '%s|%s|0/%d off|0|stopped|-|-|-|0|-\n' "$lab" "$kind_col" "$total_vms"
         return 0
     fi
 
@@ -666,23 +698,32 @@ lab_probe_single_student() {
     esac
 
     if [[ "$probe_out" == *"|"* ]]; then
-        IFS='|' read -r healthy cluster_col detail_col <<< "$probe_out"
+        IFS='|' read -r healthy cluster_col detail_col dr_col cm_col <<< "$probe_out"
+        [[ -n "$dr_col" ]] || dr_col="-"
+        [[ -n "$cm_col" ]] || cm_col="-"
     else
         healthy=0
         cluster_col="agent busy"
         detail_col="retry shortly"
     fi
 
-    printf '%s|%s|%s|%s|%s|%s|%d|%s\n' \
-        "$lab" "$kind_col" "$vm_col" "${healthy:-0}" "$cluster_col" "$detail_col" "$pro_attached" "$pro_col"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%d|%s\n' \
+        "$lab" "$kind_col" "$vm_col" "${healthy:-0}" "$cluster_col" "$detail_col" "$dr_col" "$cm_col" "$pro_attached" "$pro_col"
 }
 
 lab_student_progress() {
     local labs=() entry="" lab="" workspace="" scenario="" mode=""
     local tmpdir="" idx=0
-    local kind_col="" vm_col="" healthy=0 cluster_col="" detail_col="" pro_cnt=0 pro_col=""
-    local running_labs=0 stopped_labs=0 healthy_clusters=0 total_pro_attached=0
+    local kind_col="" vm_col="" healthy=0 cluster_col="" detail_col="" dr_col="" cm_col="" pro_cnt=0 pro_col=""
+    local running_labs=0 stopped_labs=0 healthy_clusters=0 dr_labs=0 cm_labs=0 total_pro_attached=0
+    local progress_csv="${LAB_OVERVIEW_DIR}/student-progress.csv"
     local -a rows=()
+
+    umask 077
+    mkdir -p "$LAB_OVERVIEW_DIR"
+    chmod 700 "$LAB_OVERVIEW_DIR"
+    echo '"lab","type","vms","healthy","cluster_health","details","dr_status","cm_status","pro_attached_vms","ubuntu_pro"' > "$progress_csv"
+    chmod 600 "$progress_csv"
 
     mapfile -t labs < <(lab_overview_list_labs)
     print_section "Student Lab Status & Progress"
@@ -704,14 +745,18 @@ lab_student_progress() {
         [[ -r "${tmpdir}/${idx}" ]] || continue
         IFS= read -r entry < "${tmpdir}/${idx}" || continue
         rows+=("$entry")
-        IFS='|' read -r _ _ vm_col healthy _ _ pro_cnt _ <<< "$entry"
+        IFS='|' read -r lab kind_col vm_col healthy cluster_col detail_col dr_col cm_col pro_cnt pro_col <<< "$entry"
         if [[ "$vm_col" == *" off" || "$vm_col" == *" none" ]]; then
             stopped_labs=$((stopped_labs + 1))
         else
             running_labs=$((running_labs + 1))
         fi
         (( healthy == 1 )) && healthy_clusters=$((healthy_clusters + 1))
+        [[ "$dr_col" != "-" && "$dr_col" != "none" ]] && dr_labs=$((dr_labs + 1))
+        [[ "$cm_col" == "enrolled" ]] && cm_labs=$((cm_labs + 1))
         total_pro_attached=$((total_pro_attached + pro_cnt))
+        printf '"%s","%s","%s","%s","%s","%s","%s","%s","%s","%s"\n' \
+            "$lab" "$kind_col" "$vm_col" "$healthy" "$cluster_col" "$detail_col" "$dr_col" "$cm_col" "$pro_cnt" "$pro_col" >> "$progress_csv"
     done
     rm -rf -- "$tmpdir"
 
@@ -725,7 +770,7 @@ lab_student_progress() {
     fi
 
     for entry in "${rows[@]}"; do
-        IFS='|' read -r lab kind_col vm_col healthy cluster_col detail_col pro_cnt pro_col <<< "$entry"
+        IFS='|' read -r lab kind_col vm_col healthy cluster_col detail_col dr_col cm_col pro_cnt pro_col <<< "$entry"
         if ui_tty; then
             printf '  %b│%b  %-11s %-13s ' "$CYAN" "$NC" "$lab" "$kind_col"
             ui_format_state "$vm_col" 9
@@ -744,7 +789,11 @@ lab_student_progress() {
     echo ""
     print_kv "Total labs" "${#labs[@]} (${running_labs} running, ${stopped_labs} stopped)"
     print_kv "Healthy clusters" "${healthy_clusters} / ${#labs[@]}"
+    if (( dr_labs > 0 || cm_labs > 0 )); then
+        print_kv "DR / Cluster Manager" "${dr_labs} DR linked, ${cm_labs} CM enrolled"
+    fi
     print_kv "Ubuntu Pro attached VMs" "${total_pro_attached}"
+    print_kv "Progress CSV" "${progress_csv/#"$HOME"/\~}"
 }
 
 lab_overview_menu() {

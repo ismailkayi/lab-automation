@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to Canonical Lab Automation are documented in this file.
+
+## [1.0.0] - 2026-12-03
+
+### Added
+
+- **Automated Deployments & Turnkey DR Demo (Menus 1–4)**
+  - Automated deployments for **MicroCloud 3 LTS**, **Canonical Kubernetes (Snap)**, and **Canonical Kubernetes (Juju)** with host-aware sizing advisors and OpenTofu + Ansible orchestration.
+  - Turnkey **2-Site MicroCloud DR Demo (Menu 2)** deploying `sitea_microcloud` (`leader`) and `siteb_microcloud` (`standby`), bidirectional `dr-link`, replicated `dr-demo` project with both a **nested VM (`dr-vm`)** and a **container + custom Ceph volume (`dr-app` + `appdata`)**, 5-minute scheduled replication (`*/5 * * * *`), optional **Cluster Manager** auto-enrollment, and a generated live switchover/failover walkthrough.
+  - In-place node scale-out (`1) Add nodes / reconcile in place`) for MicroCloud (both automated preseed member-add and infrastructure-only training mode), Kubernetes Snap, and Kubernetes Juju.
+
+- **Training Labs, Classroom Bundle & Participant Distribution Kits (Menus 5–8)**
+  - Infrastructure-only training labs for MicroCloud, Canonical Kubernetes (Snap), and Canonical Kubernetes (Juju) with sequential batch provisioning and automatic capacity admission.
+  - **MicroCloud Classroom Bundle (Menu 8)** deploying selected shared classroom services plus participant MicroCloud labs in one unattended run after ~60 seconds of upfront prompts.
+  - Universal per-participant access cards (`cards/<lab>.txt`) and single-file **distribution kits (`kits/<lab>-kit.zip`)** across all training menus (5–8), bundling the participant's access card, `id_rsa_lab` SSH private key (`0600`), ready-to-run `sshuttle` & `ssh -D` tunnel commands, optional personal Ubuntu Pro tokens (`--pro-tokens`), and active training-service helper files (`register-node.sh`, `landscape-server-ca.pem`, pre-filled `otelcol-cos.yaml`) with zero admin credentials exposed.
+
+- **Shared & Demo Services (Menus 9–12)**
+  - Self-contained `demo` and `training` profiles for **MicroCloud Cluster Manager** (Keycloak OIDC + Juju `enroll-cluster`), **Landscape 26.04**, **COS Lite** (Grafana, Prometheus, Loki + LXD/Node dashboards), and **MAAS 3.8** (isolated pools & virtual machines).
+  - Centralized product and host channel management in `versions.env` with non-upgrading rerun semantics.
+
+- **Unified Environment Management, Caching & Operations (Menu 13 & CLI)**
+  - Structured terminal card UI (`══` section headers, `┌─ ... │ ... └─` cards, TTY color accents, and plain-text redirected output within 80 columns).
+  - **Environment details & access (`13 > 1`)** with node tables, OVN uplink/forward values, DR pairing, and private `all-labs.csv` export.
+  - **Student lab status & progress (`13 > 2` / `--progress`)** probing all labs in parallel for VM state, cluster readiness, OVN uplink/forwards, **DR link/replicator status**, **Cluster Manager enrollment**, and **Ubuntu Pro** attachment counts, with automatic export to `student-progress.csv`.
+  - **Start / Stop power controls (`13 > 3` / `--start` / `--stop`)** per lab, prefix, service, or `all`, excluding stopped VMs from active CPU/RAM commitments.
+  - **Non-destructive Demo Reset (`13 > 4` / `--reset-demos`)** restoring MAAS, COS Lite, Landscape, and 2-Site DR demos (including post-failover failback to Site A) without touching training environments.
+  - **Host & network preflight check (`13 > 6` / `--preflight`)** validating non-root user, CLI tools, KVM/nested virtualization, LXD defaults, Docker/UFW bridge forwarding, and outbound allowlist reachability.
+  - **Single, prefix (`p`), and full classroom (`a`) teardown (`13 > 7`)** with automatic best-effort `pro detach` before destroying lab VMs.
+  - Automatic background download acceleration (`lab-pkg-cache` with `apt-cacher-ng` `0.3s` `DIRECT` fallback, LXD base image warmup, and host `.snap` + `.assert` staging for multi-cluster full deployments).
+  - GitHub Actions CI workflow (`.github/workflows/ci.yml`) and 13 automated unit & integration test suites.
