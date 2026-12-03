@@ -436,12 +436,13 @@ lab_collect_host_tunnel_cidrs() {
     printf '%s' "${cidrs[*]}"
 }
 
-# Prints a ready-to-run laptop tunnel card whenever running over --remote or an SSH session.
+# Prints a ready-to-run laptop tunnel card and saves ./output/instructor/tunnel-access.txt
+# whenever running over --remote or an SSH session.
 print_remote_tunnel_hint() {
     lab_is_remote_session || return 0
 
-    local cidrs="" target="" port="" key_hint="" jump="" cli_cmd=""
-    local ssh_flags="" sshuttle_ssh_cmd="" quick_flags=""
+    local cidrs="" target="" port="" key_hint="" jump="" jump_key_hint="" cli_cmd=""
+    local ssh_flags="" sshuttle_ssh_cmd="" quick_flags="" quick_line="" sshuttle_line="" socks_line=""
     cidrs="$(lab_collect_host_tunnel_cidrs "$@")"
     [[ -n "$cidrs" ]] || cidrs="<mgmt-subnet> 172.30.0.0/16 172.31.0.0/16"
 
@@ -450,6 +451,7 @@ print_remote_tunnel_hint() {
         port="${LAB_REMOTE_SSH_PORT:-}"
         key_hint="${LAB_REMOTE_SSH_KEY_HINT:-}"
         jump="${LAB_REMOTE_JUMP:-}"
+        jump_key_hint="${LAB_REMOTE_JUMP_KEY_HINT:-}"
         cli_cmd="${LAB_REMOTE_CLI_CMD:-lab-automation}"
     else
         local ruser="${TB_HOST_USER:-${USER:-$(id -un)}}"
@@ -478,8 +480,18 @@ print_remote_tunnel_hint() {
         quick_flags+=" -i ${key_hint}"
     fi
     if [[ -n "$jump" ]]; then
-        ssh_flags+=" -J ${jump}"
         quick_flags+=" -J ${jump}"
+        if [[ -n "$jump_key_hint" ]]; then
+            quick_flags+=" --jump-key ${jump_key_hint}"
+            local j_host="$jump" j_port_flag=""
+            if [[ "$jump" =~ ^(.+):([0-9]+)$ && "$jump" != *"]"* ]]; then
+                j_host="${BASH_REMATCH[1]}"
+                j_port_flag=" -p ${BASH_REMATCH[2]}"
+            fi
+            ssh_flags+=" -o ProxyCommand='ssh${j_port_flag} -i ${jump_key_hint} -o IdentitiesOnly=yes -W %h:%p ${j_host}'"
+        else
+            ssh_flags+=" -J ${jump}"
+        fi
     fi
     ssh_flags="${ssh_flags# }"
 
@@ -487,13 +499,43 @@ print_remote_tunnel_hint() {
         sshuttle_ssh_cmd="--ssh-cmd \"ssh ${ssh_flags}\" "
     fi
 
+    quick_line="${cli_cmd} --remote ${target}${quick_flags} --tunnel"
+    sshuttle_line="sshuttle ${sshuttle_ssh_cmd}-r ${target} ${cidrs}"
+    socks_line="ssh -N -D 127.0.0.1:1080${ssh_flags:+ ${ssh_flags}} ${target}"
+
+    local tunnel_ref_dir="${LAB_OVERVIEW_DIR:-${LAB_OUTPUT_DIR}/instructor}"
+    local tunnel_ref_file="${tunnel_ref_dir}/tunnel-access.txt"
+    (
+        umask 077
+        mkdir -p "$tunnel_ref_dir"
+        chmod 700 "$tunnel_ref_dir" 2>/dev/null || true
+        {
+            echo "Remote Browser & SSH Tunnel Reference"
+            echo "====================================="
+            echo "Target host:     ${target}"
+            [[ -n "$jump" ]] && echo "Bastion (jump):  ${jump}${jump_key_hint:+ (key: ${jump_key_hint})}"
+            echo "Routed subnets:  ${cidrs}"
+            echo ""
+            echo "1) One-command automatic tunnel (discovers live subnets & Web UIs):"
+            echo "   ${quick_line}"
+            echo ""
+            echo "2) Linux / macOS transparent subnet route (sshuttle):"
+            echo "   ${sshuttle_line}"
+            echo ""
+            echo "3) Windows / Any OS SOCKS5 browser proxy (127.0.0.1:1080):"
+            echo "   ${socks_line}"
+        } > "$tunnel_ref_file"
+        chmod 600 "$tunnel_ref_file"
+    ) 2>/dev/null || true
+
     echo ""
     ui_card_open "Remote Browser & SSH Access" "run on your laptop"
     if [[ "${LAB_REMOTE_ACTIVE:-0}" == "1" ]]; then
-        ui_card_kv "One-line tunnel" "${cli_cmd} --remote ${target}${quick_flags} --tunnel"
+        ui_card_kv "One-line tunnel" "$quick_line"
     fi
-    ui_card_kv "Linux / macOS" "sshuttle ${sshuttle_ssh_cmd}-r ${target} ${cidrs}"
-    ui_card_kv "SOCKS5 (:1080)" "ssh -N -D 127.0.0.1:1080${ssh_flags:+ ${ssh_flags}} ${target}"
+    ui_card_kv "Linux / macOS" "$sshuttle_line"
+    ui_card_kv "SOCKS5 (:1080)" "$socks_line"
+    [[ -f "$tunnel_ref_file" ]] && ui_card_kv "Saved reference" "$(lab_display_path "$tunnel_ref_file")"
     ui_card_close
 }
 
@@ -3729,10 +3771,8 @@ deploy_lab() {
             print_kv "Kubeconfig" "lxc exec <prefix>-ctrl -- sudo -u ubuntu -H juju run k8s/leader get-kubeconfig -m lab-controller:k8s-lab"
         fi
     fi
-    if [[ "${DEPLOYMENT_SCOPE:-single}" != "batch" ]]; then
-        local hint_extra=""
-        [[ "$scenario" == "microcloud" ]] && hint_extra="172.30.0.0/16"
-        print_remote_tunnel_hint ${hint_extra:+"$hint_extra"}
+    if [[ "${DEPLOYMENT_SCOPE:-single}" != "batch" && "$scenario" != "microcloud" ]]; then
+        print_remote_tunnel_hint
     fi
 }
 
@@ -4115,7 +4155,7 @@ environment_management_menu() {
     while true; do
         print_section "ENVIRONMENT MANAGEMENT"
         print_menu_group "Status & Visibility"
-        echo "    1) Environment details & access (nodes, OVN uplinks, service logins, CSV)"
+        echo "    1) Environment details & access (nodes, logins, tunnel commands, CSV)"
         echo "    2) Student lab status & progress (cluster health, DR, CM, Ubuntu Pro)"
         echo ""
         print_menu_group "Power & Demo Lifecycle"
@@ -4876,6 +4916,8 @@ fi
 
 if [[ "$scenario" == "microcloud" ]]; then
     lab_overview || log_warn "Could not show the lab overview. Run menu 13 > Environment details to retry."
+elif [[ "$DEPLOYMENT_SCOPE" == "batch" ]]; then
+    print_remote_tunnel_hint
 fi
 
 (( batch_rc == 0 )) || exit "$batch_rc"

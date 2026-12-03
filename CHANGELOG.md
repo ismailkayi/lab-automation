@@ -6,9 +6,9 @@ All notable changes to Canonical Lab Automation are documented in this file.
 
 ### Added & Changed
 
-- **Automatic Remote Tunnel Detection, `--tunnel`, and `connect-host.sh`**
-  - Automatically detects `--remote` and direct SSH sessions (`$SSH_CONNECTION`, including 1:1 Cloud NAT awareness) and prints a **Remote Browser & SSH Access** card (`sshuttle` + SOCKS5 `:1080`) with live host subnets across all Full/Demo deployment summaries and `--overview`.
-  - Added `lab-automation --remote user@host [-i key.pem] --tunnel [--socks]` to auto-discover remote LXD/service subnets and active Web UIs (MicroCloud `:8443`, Cluster Manager, Keycloak, COS Grafana, MAAS, Landscape) and launch `sshuttle` or an OpenSSH SOCKS5 proxy in one command.
+- **Automatic Remote Tunnel Detection, `--tunnel`, `--jump-key`, and Persistent `tunnel-access.txt`**
+  - Automatically detects `--remote` and direct SSH sessions (`$SSH_CONNECTION`, including 1:1 Cloud NAT awareness), prints a **Remote Browser & SSH Access** card (`sshuttle` + SOCKS5 `:1080`) across all Full/Demo/Batch deployment summaries and `--overview`, and saves a persistent `0600` reference to `./output/instructor/tunnel-access.txt` (automatically pulled to `remote-outputs/<host>/instructor/tunnel-access.txt`).
+  - Added `lab-automation --remote user@host [-i key.pem] [-J jump@bastion] [--jump-key bastion.pem] --tunnel [--socks]` to auto-discover remote LXD/service subnets and active Web UIs (MicroCloud `:8443`, Cluster Manager, Keycloak, COS Grafana, MAAS, Landscape) and launch `sshuttle` or an OpenSSH SOCKS5 proxy in one command (including dual-key bastion `ProxyCommand` support).
   - Generates an executable `connect-host.sh` helper (`tunnel`, `host`, and `vm <VM_IP>` ProxyJump SSH) inside `remote-outputs/<host>/`.
 - **Grouped Menu 13 (`Manage Environments`) Layout**
   - Organized the 7 management options under clear `▸` subheadings (**Status & Visibility**, **Power & Demo Lifecycle**, **Classroom & Host Readiness**, **Teardown**) while preserving existing option numbers.

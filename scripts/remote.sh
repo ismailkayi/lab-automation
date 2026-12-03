@@ -87,7 +87,8 @@ Usage:
 Remote options:
   -i, --ssh-key FILE        Local SSH private key used to connect to the remote Ubuntu server
   -p, --port PORT           Remote SSH port (can also be given as user@host:PORT)
-  -J, --jump HOST           SSH ProxyJump bastion (e.g. jumpuser@bastion.example.com)
+  -J, --jump HOST           SSH ProxyJump bastion (e.g. jumpuser@bastion.example.com[:port])
+  --jump-key FILE           Separate local SSH private key for the -J/--jump bastion host
   --remote-dir DIR          Target directory on the remote server (default: ~/lab-automation)
   --local-output DIR        Local folder for pulled deliverables (default: ./remote-outputs/<host>)
   --prep                    Force host preparation on the remote server before execution
@@ -287,47 +288,80 @@ printf 'CIDRS=%s\n' "${cidrs[*]}"
 TUNNEL_PROBE_EOF
 }
 
+# Builds an OpenSSH ProxyCommand string when both jump_host and jump_key are given.
+remote_build_jump_proxy_cmd() {
+    local j_spec="$1" j_key="$2"
+    local saved_u="${REMOTE_USER:-}" saved_h="${REMOTE_HOST:-}" saved_p="${REMOTE_PORT:-}"
+    REMOTE_USER=""
+    REMOTE_HOST=""
+    REMOTE_PORT=""
+    if ! remote_parse_target "$j_spec"; then
+        REMOTE_USER="$saved_u"
+        REMOTE_HOST="$saved_h"
+        REMOTE_PORT="$saved_p"
+        return 1
+    fi
+    local j_dest="$REMOTE_HOST" j_port="$REMOTE_PORT"
+    [[ -n "$REMOTE_USER" ]] && j_dest="${REMOTE_USER}@${REMOTE_HOST}"
+    REMOTE_USER="$saved_u"
+    REMOTE_HOST="$saved_h"
+    REMOTE_PORT="$saved_p"
+
+    local pcmd="ssh -o ServerAliveInterval=30"
+    [[ -n "$j_port" ]] && pcmd+=" -p ${j_port}"
+    [[ -n "$j_key" ]] && pcmd+=" -i $(printf '%q' "$j_key") -o IdentitiesOnly=yes"
+    pcmd+=" -W %h:%p $(printf '%q' "$j_dest")"
+    printf '%s' "$pcmd"
+}
+
 remote_run_tunnel() {
-local target_dest="$1" tunnel_mode="$2" ssh_port="$3" ssh_key="$4" jump_host="$5"
-shift 5
-local -a mux_ssh_opts=("$@")
+    local target_dest="$1" tunnel_mode="$2" ssh_port="$3" ssh_key="$4" jump_host="$5" jump_key="$6"
+    shift 6
+    local -a mux_ssh_opts=("$@")
 
-local probe_txt="" cidrs="" line=""
-local -a ui_rows=()
-if ! probe_txt="$(remote_discover_tunnel_info "$target_dest" "${mux_ssh_opts[@]}")"; then
-    log_warn "Could not probe remote LXD subnets on ${target_dest}."
-    return 1
-fi
+    local probe_txt="" cidrs="" line=""
+    local -a ui_rows=()
+    if ! probe_txt="$(remote_discover_tunnel_info "$target_dest" "${mux_ssh_opts[@]}")"; then
+        log_warn "Could not probe remote LXD subnets on ${target_dest}."
+        return 1
+    fi
 
-while IFS= read -r line; do
-    case "$line" in
-        CIDRS=*) cidrs="${line#CIDRS=}" ;;
-        UI=*)    ui_rows+=("${line#UI=}") ;;
-    esac
-done <<< "$probe_txt"
+    while IFS= read -r line; do
+        case "$line" in
+            CIDRS=*) cidrs="${line#CIDRS=}" ;;
+            UI=*)    ui_rows+=("${line#UI=}") ;;
+        esac
+    done <<< "$probe_txt"
 
-if [[ -z "$cidrs" ]]; then
-    log_warn "No active LXD bridge or service subnets were found on ${target_dest} yet."
-    log_warn "Deploy a lab or demo service first, then run --tunnel again."
-    return 1
-fi
+    if [[ -z "$cidrs" ]]; then
+        log_warn "No active LXD bridge or service subnets were found on ${target_dest} yet."
+        log_warn "Deploy a lab or demo service first, then run --tunnel again."
+        return 1
+    fi
 
-local -a direct_ssh_opts=(-o "ServerAliveInterval=30" -o "ServerAliveCountMax=3")
-local sshuttle_ssh_cmd="ssh -o ServerAliveInterval=30"
-if [[ -n "$ssh_port" ]]; then
-    direct_ssh_opts+=(-p "$ssh_port")
-    sshuttle_ssh_cmd+=" -p ${ssh_port}"
-fi
-if [[ -n "$ssh_key" ]]; then
-    direct_ssh_opts+=(-i "$ssh_key" -o "IdentitiesOnly=yes")
-    sshuttle_ssh_cmd+=" -i $(printf '%q' "$ssh_key") -o IdentitiesOnly=yes"
-fi
-if [[ -n "$jump_host" ]]; then
-    direct_ssh_opts+=(-J "$jump_host")
-    sshuttle_ssh_cmd+=" -J $(printf '%q' "$jump_host")"
-fi
+    local -a direct_ssh_opts=(-o "ServerAliveInterval=30" -o "ServerAliveCountMax=3")
+    local sshuttle_ssh_cmd="ssh -o ServerAliveInterval=30"
+    if [[ -n "$ssh_port" ]]; then
+        direct_ssh_opts+=(-p "$ssh_port")
+        sshuttle_ssh_cmd+=" -p ${ssh_port}"
+    fi
+    if [[ -n "$ssh_key" ]]; then
+        direct_ssh_opts+=(-i "$ssh_key" -o "IdentitiesOnly=yes")
+        sshuttle_ssh_cmd+=" -i $(printf '%q' "$ssh_key") -o IdentitiesOnly=yes"
+    fi
+    if [[ -n "$jump_host" ]]; then
+        if [[ -n "$jump_key" ]]; then
+            local j_proxy=""
+            j_proxy="$(remote_build_jump_proxy_cmd "$jump_host" "$jump_key")" || return 1
+            direct_ssh_opts+=(-o "ProxyCommand=${j_proxy}")
+            sshuttle_ssh_cmd+=" -o $(printf '%q' "ProxyCommand=${j_proxy}")"
+        else
+            direct_ssh_opts+=(-J "$jump_host")
+            sshuttle_ssh_cmd+=" -J $(printf '%q' "$jump_host")"
+        fi
+    fi
 
-print_section "Remote Lab Tunnel (${target_dest})"
+    print_section "Remote Lab Tunnel (${target_dest})"
 ui_card_open "Active Tunnel Routes & Web UIs" "${target_dest}"
 ui_card_kv "Routed subnets" "$cidrs"
 if (( ${#ui_rows[@]} > 0 )); then
@@ -359,9 +393,13 @@ fi
 
 # Generates an executable connect-host.sh helper inside <dir> for the instructor's laptop.
 remote_write_host_helper() {
-    local out_dir="$1" target_dest="$2" ssh_port="$3" ssh_key="$4" jump_host="$5"
+    local out_dir="$1" target_dest="$2" ssh_port="$3" ssh_key="$4" jump_host="$5" jump_key="$6"
     local helper="${out_dir}/connect-host.sh"
     local cli_cmd="${LAB_CLI_NAME:-lab-automation}"
+    local jump_proxy=""
+    if [[ -n "$jump_host" && -n "$jump_key" ]]; then
+        jump_proxy="$(remote_build_jump_proxy_cmd "$jump_host" "$jump_key" || true)"
+    fi
 
     cat > "$helper" <<EOF
 #!/usr/bin/env bash
@@ -373,12 +411,18 @@ HOST_TARGET=$(printf '%q' "$target_dest")
 SSH_PORT=$(printf '%q' "$ssh_port")
 SSH_KEY=$(printf '%q' "$ssh_key")
 JUMP_HOST=$(printf '%q' "$jump_host")
+JUMP_KEY=$(printf '%q' "$jump_key")
+JUMP_PROXY=$(printf '%q' "$jump_proxy")
 CLI_CMD=$(printf '%q' "$cli_cmd")
 
 ssh_base=(-o ServerAliveInterval=30 -o ServerAliveCountMax=3)
 [[ -n "\$SSH_PORT" ]] && ssh_base+=(-p "\$SSH_PORT")
 [[ -n "\$SSH_KEY" ]] && ssh_base+=(-i "\$SSH_KEY" -o IdentitiesOnly=yes)
-[[ -n "\$JUMP_HOST" ]] && ssh_base+=(-J "\$JUMP_HOST")
+if [[ -n "\$JUMP_PROXY" ]]; then
+    ssh_base+=(-o "ProxyCommand=\$JUMP_PROXY")
+elif [[ -n "\$JUMP_HOST" ]]; then
+    ssh_base+=(-J "\$JUMP_HOST")
+fi
 
 case "\${1:-}" in
     tunnel)
@@ -387,6 +431,7 @@ case "\${1:-}" in
         [[ -n "\$SSH_PORT" ]] && tun_args+=(-p "\$SSH_PORT")
         [[ -n "\$SSH_KEY" ]] && tun_args+=(-i "\$SSH_KEY")
         [[ -n "\$JUMP_HOST" ]] && tun_args+=(-J "\$JUMP_HOST")
+        [[ -n "\$JUMP_KEY" ]] && tun_args+=(--jump-key "\$JUMP_KEY")
         [[ "\${1:-}" == "socks" || "\${1:-}" == "--socks" ]] && tun_args+=(--socks)
         exec "\$CLI_CMD" "\${tun_args[@]}"
         ;;
@@ -408,7 +453,11 @@ case "\${1:-}" in
         proxy_cmd="ssh"
         [[ -n "\$SSH_PORT" ]] && proxy_cmd+=" -p \$(printf '%q' "\$SSH_PORT")"
         [[ -n "\$SSH_KEY" ]] && proxy_cmd+=" -i \$(printf '%q' "\$SSH_KEY") -o IdentitiesOnly=yes"
-        [[ -n "\$JUMP_HOST" ]] && proxy_cmd+=" -J \$(printf '%q' "\$JUMP_HOST")"
+        if [[ -n "\$JUMP_PROXY" ]]; then
+            proxy_cmd+=" -o \$(printf '%q' "ProxyCommand=\$JUMP_PROXY")"
+        elif [[ -n "\$JUMP_HOST" ]]; then
+            proxy_cmd+=" -J \$(printf '%q' "\$JUMP_HOST")"
+        fi
         proxy_cmd+=" -W %h:%p \$(printf '%q' "\$HOST_TARGET")"
         exec ssh -i "\$lab_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \\
             -o UserKnownHostsFile="\${SCRIPT_DIR}/known_hosts" \\
@@ -429,14 +478,15 @@ EOF
 
 # Pulls <abs_remote_dir>/output into <local_output_dir> atomically with 0700/0600 permissions.
 remote_pull_outputs() {
-    local target_dest="$1" abs_remote_dir="$2" local_output_dir="$3" ssh_port="$4" ssh_key="$5" jump_host="$6"
-    shift 6
+    local target_dest="$1" abs_remote_dir="$2" local_output_dir="$3" ssh_port="$4" ssh_key="$5" jump_host="$6" jump_key="$7"
+    shift 7
     local -a ssh_opts=("$@")
     local has_output="" stage_dir="" quick_flags=""
 
     [[ -n "$ssh_port" ]] && quick_flags+=" -p ${ssh_port}"
     [[ -n "$ssh_key" ]] && quick_flags+=" -i ${ssh_key/#"$HOME"/\~}"
     [[ -n "$jump_host" ]] && quick_flags+=" -J ${jump_host}"
+    [[ -n "$jump_key" ]] && quick_flags+=" --jump-key ${jump_key/#"$HOME"/\~}"
 
     has_output="$(ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$abs_remote_dir" <<'CHECK_OUT_EOF'
 set -euo pipefail
@@ -465,7 +515,7 @@ CHECK_OUT_EOF
                 log_warn "Failed to download deliverables from ${target_dest}:${abs_remote_dir}/output."
                 return 1
             fi
-            remote_write_host_helper "$stage_dir" "$target_dest" "$ssh_port" "$ssh_key" "$jump_host"
+            remote_write_host_helper "$stage_dir" "$target_dest" "$ssh_port" "$ssh_key" "$jump_host" "$jump_key"
             mkdir -p "$(dirname "$local_output_dir")"
             rm -rf -- "$local_output_dir"
             mv "$stage_dir" "$local_output_dir"
@@ -511,7 +561,7 @@ run_remote_orchestrate() {
     fi
     shift
 
-    local ssh_key="" ssh_port="" jump_host="" remote_dir="$REMOTE_DEFAULT_DIR" local_output_dir=""
+    local ssh_key="" ssh_port="" jump_host="" jump_key="" remote_dir="$REMOTE_DEFAULT_DIR" local_output_dir=""
     local force_prep=0 prep_only=0 pull_only=0 no_pull=0 use_tmux=0 tunnel_only=0 tunnel_mode="auto"
     local explicit_host_addr=0 local_pro_tokens="" remote_pro_tokens=""
     local -a fwd_args=() ssh_opts=() env_pairs=()
@@ -541,6 +591,11 @@ run_remote_orchestrate() {
             -J | --jump)
                 [[ -n "${2:-}" ]] || { log_warn "$1 requires a ProxyJump destination."; return 1; }
                 jump_host="$2"
+                shift 2
+                ;;
+            --jump-key)
+                [[ -n "${2:-}" ]] || { log_warn "--jump-key requires a key file path."; return 1; }
+                jump_key="$(lab_resolve_caller_path "$2")"
                 shift 2
                 ;;
             --remote-dir)
@@ -629,6 +684,16 @@ run_remote_orchestrate() {
         log_warn "Cannot read SSH private key: ${ssh_key}"
         return 1
     fi
+    if [[ -n "$jump_key" ]]; then
+        if [[ -z "$jump_host" ]]; then
+            log_warn "--jump-key requires -J / --jump <bastion>."
+            return 1
+        fi
+        if ! [[ -r "$jump_key" ]]; then
+            log_warn "Cannot read bastion SSH private key: ${jump_key}"
+            return 1
+        fi
+    fi
     if [[ -n "$local_pro_tokens" && ! -r "$local_pro_tokens" ]]; then
         log_warn "Cannot read local Ubuntu Pro tokens file: ${local_pro_tokens}"
         return 1
@@ -653,7 +718,15 @@ run_remote_orchestrate() {
     )
     [[ -n "$ssh_port" ]] && ssh_opts+=(-p "$ssh_port")
     [[ -n "$ssh_key" ]] && ssh_opts+=(-i "$ssh_key" -o "IdentitiesOnly=yes")
-    [[ -n "$jump_host" ]] && ssh_opts+=(-J "$jump_host")
+    if [[ -n "$jump_host" ]]; then
+        if [[ -n "$jump_key" ]]; then
+            local mux_jump_proxy=""
+            mux_jump_proxy="$(remote_build_jump_proxy_cmd "$jump_host" "$jump_key")" || { rm -rf -- "$sock_dir"; return 1; }
+            ssh_opts+=(-o "ProxyCommand=${mux_jump_proxy}")
+        else
+            ssh_opts+=(-J "$jump_host")
+        fi
+    fi
 
     cleanup_remote_mux() {
         ssh "${ssh_opts[@]}" -O exit "$target_dest" >/dev/null 2>&1 || true
@@ -697,14 +770,14 @@ run_remote_orchestrate() {
 
     if (( tunnel_only == 1 )); then
         local tun_rc=0
-        remote_run_tunnel "$target_dest" "$tunnel_mode" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || tun_rc=$?
+        remote_run_tunnel "$target_dest" "$tunnel_mode" "$ssh_port" "$ssh_key" "$jump_host" "$jump_key" "${ssh_opts[@]}" || tun_rc=$?
         cleanup_remote_mux
         return "$tun_rc"
     fi
 
     if (( pull_only == 1 )); then
         local pull_rc=0
-        remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || pull_rc=$?
+        remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "$jump_key" "${ssh_opts[@]}" || pull_rc=$?
         cleanup_remote_mux
         return "$pull_rc"
     fi
@@ -765,6 +838,7 @@ run_remote_orchestrate() {
     [[ -n "$ssh_port" ]] && env_pairs+=("LAB_REMOTE_SSH_PORT=${ssh_port}")
     [[ -n "$ssh_key" ]] && env_pairs+=("LAB_REMOTE_SSH_KEY_HINT=${ssh_key/#"$HOME"/\~}")
     [[ -n "$jump_host" ]] && env_pairs+=("LAB_REMOTE_JUMP=${jump_host}")
+    [[ -n "$jump_key" ]] && env_pairs+=("LAB_REMOTE_JUMP_KEY_HINT=${jump_key/#"$HOME"/\~}")
 
     # Forward any valid version overrides exported in the caller's environment.
     local vkey="" vval=""
@@ -815,7 +889,7 @@ run_remote_orchestrate() {
         case "${fwd_args[0]:-}" in
             --prepare | --prep | --prepare-host | --preflight | --check | --version | -v | -h | --help) ;;
             *)
-                remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || true
+                remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "$jump_key" "${ssh_opts[@]}" || true
                 ;;
         esac
     fi

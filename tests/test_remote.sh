@@ -202,18 +202,25 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     local_hint="$(print_remote_tunnel_hint)"
     [[ -z "$local_hint" ]] || fail "Local session without SSH_CONNECTION must not print remote tunnel card"
 
-    # --remote mode includes one-line --tunnel, sshuttle with --ssh-cmd, and SOCKS5:
+    # --remote mode includes one-line --tunnel, sshuttle with --ssh-cmd, SOCKS5, and writes tunnel-access.txt (0600):
+    LAB_OVERVIEW_DIR="$TMP/tun-ref-out"
     rem_hint="$(
+        LAB_OVERVIEW_DIR="$TMP/tun-ref-out" \
         LAB_REMOTE_ACTIVE=1 \
         LAB_REMOTE_SSH_TARGET="ubuntu@ec2.example.com" \
         LAB_REMOTE_SSH_KEY_HINT="~/Downloads/ubuntu.pem" \
         LAB_REMOTE_SSH_PORT="2222" \
+        LAB_REMOTE_JUMP="jump@bastion.example.com:2200" \
+        LAB_REMOTE_JUMP_KEY_HINT="~/Downloads/bastion.pem" \
         LAB_REMOTE_CLI_CMD="lab-automation" \
         print_remote_tunnel_hint
     )"
-    assert_contains "$rem_hint" "lab-automation --remote ubuntu@ec2.example.com -p 2222 -i ~/Downloads/ubuntu.pem --tunnel"
-    assert_contains "$rem_hint" "sshuttle --ssh-cmd \"ssh -p 2222 -i ~/Downloads/ubuntu.pem\" -r ubuntu@ec2.example.com 10.214.88.0/24 172.30.0.0/16 172.31.0.0/16"
-    assert_contains "$rem_hint" "ssh -N -D 127.0.0.1:1080 -p 2222 -i ~/Downloads/ubuntu.pem ubuntu@ec2.example.com"
+    assert_contains "$rem_hint" "lab-automation --remote ubuntu@ec2.example.com -p 2222 -i ~/Downloads/ubuntu.pem -J jump@bastion.example.com:2200 --jump-key ~/Downloads/bastion.pem --tunnel"
+    assert_contains "$rem_hint" "ProxyCommand='ssh -p 2200 -i ~/Downloads/bastion.pem -o IdentitiesOnly=yes -W %h:%p jump@bastion.example.com'"
+    assert_contains "$rem_hint" "Saved reference"
+    [[ -f "$TMP/tun-ref-out/tunnel-access.txt" ]] || fail "Expected persistent tunnel-access.txt"
+    [[ "$(stat -c %a "$TMP/tun-ref-out/tunnel-access.txt")" == "600" ]] || fail "tunnel-access.txt must be mode 600"
+    assert_contains "$(cat "$TMP/tun-ref-out/tunnel-access.txt")" "10.214.88.0/24 172.30.0.0/16 172.31.0.0/16"
 
     # Direct SSH from public IP into NAT'd cloud VM (e.g. EC2 172.31.x.x) uses <SERVER_PUBLIC_IP> placeholder:
     nat_hint="$(USER=ubuntu SSH_CONNECTION="198.51.100.10 54321 172.31.12.34 22" print_remote_tunnel_hint)"
@@ -276,6 +283,25 @@ FAKE_LXC
     socks_out="$(run_remote_orchestrate "ubuntu@203.0.113.50:2222" -i "$TMP/tun_key" --tunnel --socks)"
     assert_contains "$socks_out" "STARTED_SOCKS:"
     assert_contains "$socks_out" "-D 127.0.0.1:1080"
+
+    # Dual-key bastion (--jump + --jump-key) wires OpenSSH ProxyCommand (-W %h:%p) for both sshuttle and connect-host.sh:
+    printf 'BASTION_KEY\n' > "$TMP/bastion_key"
+    chmod 600 "$TMP/bastion_key"
+    jk_rc=0
+    run_remote_orchestrate "ubuntu@10.50.0.20" --jump-key "$TMP/bastion_key" --tunnel >/dev/null 2>&1 || jk_rc=$?
+    [[ "$jk_rc" == "1" ]] || fail "--jump-key without -J must fail with rc=1"
+
+    dual_out="$(run_remote_orchestrate "ubuntu@10.50.0.20" -J "jumpuser@bastion.example.com:2202" --jump-key "$TMP/bastion_key" -i "$TMP/tun_key" --tunnel)"
+    assert_contains "$dual_out" "ProxyCommand=ssh"
+    assert_contains "$dual_out" "2202"
+    assert_contains "$dual_out" "$TMP/bastion_key"
+    assert_contains "$dual_out" "jumpuser@bastion.example.com"
+
+    mkdir -p "$TMP/dual-helper"
+    remote_write_host_helper "$TMP/dual-helper" "ubuntu@10.50.0.20" "22" "$TMP/tun_key" "jumpuser@bastion.example.com:2202" "$TMP/bastion_key"
+    bash -n "$TMP/dual-helper/connect-host.sh"
+    assert_contains "$(cat "$TMP/dual-helper/connect-host.sh")" "--jump-key"
+    assert_contains "$(cat "$TMP/dual-helper/connect-host.sh")" "-W %h:%p"
 )
 
 echo "PASS: --remote target parsing, clean bundle streaming, auto-prep, token staging, tunnel discovery, and local output sync"

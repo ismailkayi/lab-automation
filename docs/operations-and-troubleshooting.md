@@ -81,6 +81,9 @@ lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem
 # One-command browser & subnet tunnel (auto-discovers remote LXD/service CIDRs & Web UIs)
 lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem --tunnel
 
+# Through a bastion / jumphost (with optional separate --jump-key if bastion uses a different key)
+lab-automation --remote ubuntu@10.50.0.20 -J jump@bastion.example.com --jump-key ~/.ssh/bastion.pem -i ~/.ssh/lab.pem --tunnel
+
 # Optional disconnect-safe remote tmux session (50k history + mouse wheel scroll)
 lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem --tmux
 
@@ -101,7 +104,8 @@ lab-automation --remote ubuntu@203.0.113.50 --pull-only
 - Whenever you deploy a full lab or demo service over `--remote` (or inside any
   direct SSH session via `$SSH_CONNECTION`), the completion summary and
   `--overview` automatically display a **Remote Browser & SSH Access** card with
-  pre-filled `sshuttle` and SOCKS5 commands for the active host subnets.
+  pre-filled `sshuttle` and SOCKS5 commands for the active host subnets and save
+  a persistent copy to `./output/instructor/tunnel-access.txt` (`0600`).
 
 ---
 
