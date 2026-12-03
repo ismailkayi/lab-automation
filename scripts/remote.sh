@@ -117,7 +117,7 @@ remote_probe_host() {
     local target_dest="$1" req_dir="$2"
     shift 2
     local -a ssh_opts=("$@")
-    ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$req_dir" </dev/null <<'PROBE_EOF'
+    ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$req_dir" <<'PROBE_EOF'
 set -euo pipefail
 req_dir="$1"
 export PATH="/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
@@ -175,7 +175,7 @@ remote_pull_outputs() {
     local -a ssh_opts=("$@")
     local has_output="" stage_dir=""
 
-    has_output="$(ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$abs_remote_dir" </dev/null <<'CHECK_OUT_EOF'
+    has_output="$(ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$abs_remote_dir" <<'CHECK_OUT_EOF'
 set -euo pipefail
 out_dir="$1/output"
 if [[ -d "$out_dir" ]] && [[ -n "$(ls -A "$out_dir" 2>/dev/null || true)" ]]; then
@@ -383,7 +383,7 @@ run_remote_orchestrate() {
         return 1
     fi
 
-    local line="" k="" v=""
+    local k="" v=""
     while IFS='=' read -r k v; do
         case "$k" in
             EUID)           r_euid="$v" ;;
@@ -482,7 +482,8 @@ run_remote_orchestrate() {
         quoted_fwd+="$(printf '%q ' "$arg")"
     done
 
-    local inner_cmd="cd $(printf '%q' "$abs_remote_dir") && export PATH=\"/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\" && env ${quoted_env}./orchestrate.sh ${quoted_fwd}"
+    local inner_cmd=""
+    inner_cmd="cd $(printf '%q' "$abs_remote_dir") && export PATH=\"/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\" && env ${quoted_env}./orchestrate.sh ${quoted_fwd}"
     local remote_runner=""
     local is_interactive_menu=0
     if (( ${#fwd_args[@]} == 0 )) && [[ -t 0 && -t 1 ]]; then
