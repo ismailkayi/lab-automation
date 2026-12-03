@@ -4,6 +4,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+unset SSH_CONNECTION SSH_CLIENT LAB_REMOTE_ACTIVE TB_HOST_ADDRESS
 # shellcheck source=../orchestrate.sh
 source "${REPO_ROOT}/orchestrate.sh"
 TMP="$(mktemp -d)"

@@ -444,6 +444,7 @@ cm_show_access() {
     fi
     echo ""
     log_warn "HTTP Keycloak and simple passwords: use only on the private lab network/VPN."
+    print_remote_tunnel_hint "172.31.0.0/16"
 }
 
 cm_installed() {

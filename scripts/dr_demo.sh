@@ -255,6 +255,11 @@ EOF
     fi
     ui_card_kv "Walkthrough guide" "$(lab_display_path "$DR_DEMO_GUIDE")"
     ui_card_close
+    if (( with_cm == 1 )); then
+        print_remote_tunnel_hint "172.30.0.0/16" "172.31.0.0/16"
+    else
+        print_remote_tunnel_hint "172.30.0.0/16"
+    fi
 }
 
 # Deploys/resumes the 2-site MicroCloud DR demo, optionally installing & enrolling in Cluster Manager.

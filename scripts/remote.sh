@@ -94,6 +94,8 @@ Remote options:
   --prep-only               Prepare the remote host and exit
   --pull-only               Pull existing ./output/ from the remote server without running actions
   --no-pull                 Skip pulling ./output/ back to this machine after execution
+  --tunnel [--socks]        Auto-detect remote LXD/service subnets, list live Web UIs & open a tunnel
+                            (uses sshuttle if installed locally, or SOCKS5 127.0.0.1:1080 with --socks)
   --tmux                    Run interactive menu inside a disconnect-safe remote tmux session
                             (with 50,000-line history & mouse wheel scroll enabled)
   -h, --help                Show this help message
@@ -101,6 +103,7 @@ Remote options:
 Examples:
   ${cmd} --remote ubuntu@203.0.113.50
   ${cmd} --remote ubuntu@203.0.113.50 -i ~/.ssh/partner_ed25519
+  ${cmd} --remote ubuntu@203.0.113.50 -i ~/.ssh/partner_ed25519 --tunnel
   ${cmd} --remote ubuntu@203.0.113.50 --preflight
   ${cmd} --remote ubuntu@203.0.113.50 --progress
   ${cmd} --remote ubuntu@203.0.113.50 --cards --pro-tokens ~/pro-tokens.txt
@@ -171,12 +174,269 @@ printf 'EUID=%s\nUSER=%s\nOS_ID=%s\nOS_VER=%s\nHAS_TMUX=%s\nNEEDS_PREP=%s\nABS_R
 PROBE_EOF
 }
 
+# Probes live LXD subnets and reachable Web UIs on the remote server for --tunnel.
+# Outputs lines:
+#   CIDRS=10.214.88.0/24 172.30.0.0/16 172.31.0.0/16
+#   UI=Cluster Manager|https://172.31.0.220
+remote_discover_tunnel_info() {
+    local target_dest="$1"
+    shift
+    local -a ssh_opts=("$@")
+    ssh "${ssh_opts[@]}" "$target_dest" bash -s -- --discover-tunnel <<'TUNNEL_PROBE_EOF'
+set -euo pipefail
+export PATH="${PATH:+$PATH:}/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+run_lxc() {
+    if lxc "$@" 2>/dev/null; then
+        return 0
+    elif getent group lxd 2>/dev/null | grep -Eq "(^|:|,)$(id -un)(,|$)"; then
+        local cmd="" a="" q=""
+        for a in lxc "$@"; do printf -v q '%q' "$a"; cmd+="${q} "; done
+        sg lxd -c "$cmd" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+declare -a cidrs=()
+add_cidr() {
+    local c="${1:-}" e=""
+    [[ -n "$c" && "$c" != "none" ]] || return 0
+    for e in "${cidrs[@]}"; do [[ "$e" == "$c" ]] && return 0; done
+    cidrs+=("$c")
+}
+
+if command -v lxc >/dev/null 2>&1; then
+    while IFS=, read -r br btype _; do
+        [[ -n "$br" && "$btype" == "bridge" ]] || continue
+        case "$br" in
+            *-uplink)
+                add_cidr "172.30.0.0/16"
+                ;;
+            lab-cmbr0 | lab-cosbr0 | lab-maasbr0)
+                add_cidr "172.31.0.0/16"
+                ;;
+            *)
+                addr="$(run_lxc network get "$br" ipv4.address || true)"
+                if [[ "$addr" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+/24$ ]]; then
+                    add_cidr "${BASH_REMATCH[1]}.0/24"
+                elif [[ "$addr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] && command -v python3 >/dev/null 2>&1; then
+                    net="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$addr" 2>/dev/null || true)"
+                    add_cidr "$net"
+                fi
+                ;;
+        esac
+    done < <(run_lxc network list --format csv || true)
+fi
+
+state_base="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation"
+if [[ -r "${state_base}/cluster-manager/settings.env" ]]; then
+    sub="$(awk -F= '$1=="SUBNET_PREFIX"{gsub(/["'\'']/,"",$2); print $2}' "${state_base}/cluster-manager/settings.env" | tail -n 1)"
+    if [[ -n "$sub" ]]; then
+        add_cidr "172.31.0.0/16"
+        printf 'UI=Cluster Manager|https://%s.220\n' "$sub"
+        printf 'UI=Keycloak|http://%s.210:8080/admin/\n' "$sub"
+    fi
+fi
+if [[ -r "${state_base}/cos/access.env" ]]; then
+    cos_ip="$(awk -F= '$1=="COS_IP"{gsub(/["'\'']/,"",$2); print $2}' "${state_base}/cos/access.env" | tail -n 1)"
+    if [[ -n "$cos_ip" ]]; then
+        add_cidr "172.31.0.0/16"
+        printf 'UI=COS Grafana|http://%s/cos-grafana\n' "$cos_ip"
+    fi
+fi
+if [[ -r "${state_base}/maas/access.env" ]]; then
+    maas_ip="$(awk -F= '$1=="MAAS_IP"{gsub(/["'\'']/,"",$2); print $2}' "${state_base}/maas/access.env" | tail -n 1)"
+    if [[ -n "$maas_ip" ]]; then
+        add_cidr "172.31.0.0/16"
+        printf 'UI=MAAS Web UI|http://%s:5240/MAAS\n' "$maas_ip"
+    fi
+fi
+
+if command -v lxc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    run_lxc list --project default --format json | python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for inst in sorted(items, key=lambda x: x.get("name", "")):
+    name = inst.get("name", "")
+    if str(inst.get("status", "")).upper() != "RUNNING":
+        continue
+    net = (inst.get("state") or {}).get("network") or {}
+    ip = ""
+    for nic in ("enp5s0", "eth0"):
+        for a in (net.get(nic) or {}).get("addresses") or []:
+            if a.get("family") == "inet" and a.get("scope") == "global":
+                ip = a.get("address", "")
+                break
+        if ip:
+            break
+    if not ip:
+        continue
+    if name == "lab-landscape":
+        print(f"UI=Landscape Web UI|https://{ip}/")
+    elif name.endswith("-microcloud-node-1"):
+        lab = name[:-len("-microcloud-node-1")]
+        print(f"UI=MicroCloud ({lab})|https://{ip}:8443")
+' || true
+fi
+
+printf 'CIDRS=%s\n' "${cidrs[*]}"
+TUNNEL_PROBE_EOF
+}
+
+remote_run_tunnel() {
+local target_dest="$1" tunnel_mode="$2" ssh_port="$3" ssh_key="$4" jump_host="$5"
+shift 5
+local -a mux_ssh_opts=("$@")
+
+local probe_txt="" cidrs="" line=""
+local -a ui_rows=()
+if ! probe_txt="$(remote_discover_tunnel_info "$target_dest" "${mux_ssh_opts[@]}")"; then
+    log_warn "Could not probe remote LXD subnets on ${target_dest}."
+    return 1
+fi
+
+while IFS= read -r line; do
+    case "$line" in
+        CIDRS=*) cidrs="${line#CIDRS=}" ;;
+        UI=*)    ui_rows+=("${line#UI=}") ;;
+    esac
+done <<< "$probe_txt"
+
+if [[ -z "$cidrs" ]]; then
+    log_warn "No active LXD bridge or service subnets were found on ${target_dest} yet."
+    log_warn "Deploy a lab or demo service first, then run --tunnel again."
+    return 1
+fi
+
+local -a direct_ssh_opts=(-o "ServerAliveInterval=30" -o "ServerAliveCountMax=3")
+local sshuttle_ssh_cmd="ssh -o ServerAliveInterval=30"
+if [[ -n "$ssh_port" ]]; then
+    direct_ssh_opts+=(-p "$ssh_port")
+    sshuttle_ssh_cmd+=" -p ${ssh_port}"
+fi
+if [[ -n "$ssh_key" ]]; then
+    direct_ssh_opts+=(-i "$ssh_key" -o "IdentitiesOnly=yes")
+    sshuttle_ssh_cmd+=" -i $(printf '%q' "$ssh_key") -o IdentitiesOnly=yes"
+fi
+if [[ -n "$jump_host" ]]; then
+    direct_ssh_opts+=(-J "$jump_host")
+    sshuttle_ssh_cmd+=" -J $(printf '%q' "$jump_host")"
+fi
+
+print_section "Remote Lab Tunnel (${target_dest})"
+ui_card_open "Active Tunnel Routes & Web UIs" "${target_dest}"
+ui_card_kv "Routed subnets" "$cidrs"
+if (( ${#ui_rows[@]} > 0 )); then
+    ui_card_blank
+    ui_card_sub "Discovered Web UIs (open in your local browser)"
+    local row="" lbl="" url=""
+    for row in "${ui_rows[@]}"; do
+        IFS='|' read -r lbl url <<< "$row"
+        ui_card_sub_kv "$lbl" "$url"
+    done
+fi
+ui_card_close
+echo ""
+
+if [[ "$tunnel_mode" != "socks" ]] && command -v sshuttle >/dev/null 2>&1; then
+    log_info "Starting sshuttle transparent tunnel (press Ctrl-C to stop; local sudo password may be requested)..."
+    local -a cidr_arr=()
+    read -r -a cidr_arr <<< "$cidrs"
+    sshuttle --ssh-cmd "$sshuttle_ssh_cmd" -r "$target_dest" "${cidr_arr[@]}"
+else
+    if [[ "$tunnel_mode" != "socks" ]]; then
+        log_info "'sshuttle' is not installed locally (optional: sudo apt install sshuttle)."
+    fi
+    log_info "Starting OpenSSH SOCKS5 proxy on 127.0.0.1:1080 (press Ctrl-C to stop)..."
+    log_info "Browser setup: Firefox -> SOCKS5 127.0.0.1:1080 | Chrome -> --proxy-server=\"socks5://127.0.0.1:1080\""
+    ssh -N -D 127.0.0.1:1080 "${direct_ssh_opts[@]}" "$target_dest"
+fi
+}
+
+# Generates an executable connect-host.sh helper inside <dir> for the instructor's laptop.
+remote_write_host_helper() {
+    local out_dir="$1" target_dest="$2" ssh_port="$3" ssh_key="$4" jump_host="$5"
+    local helper="${out_dir}/connect-host.sh"
+    local cli_cmd="${LAB_CLI_NAME:-lab-automation}"
+
+    cat > "$helper" <<EOF
+#!/usr/bin/env bash
+# Generated instructor host & lab-VM connection helper for ${target_dest}
+set -euo pipefail
+
+SCRIPT_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+HOST_TARGET=$(printf '%q' "$target_dest")
+SSH_PORT=$(printf '%q' "$ssh_port")
+SSH_KEY=$(printf '%q' "$ssh_key")
+JUMP_HOST=$(printf '%q' "$jump_host")
+CLI_CMD=$(printf '%q' "$cli_cmd")
+
+ssh_base=(-o ServerAliveInterval=30 -o ServerAliveCountMax=3)
+[[ -n "\$SSH_PORT" ]] && ssh_base+=(-p "\$SSH_PORT")
+[[ -n "\$SSH_KEY" ]] && ssh_base+=(-i "\$SSH_KEY" -o IdentitiesOnly=yes)
+[[ -n "\$JUMP_HOST" ]] && ssh_base+=(-J "\$JUMP_HOST")
+
+case "\${1:-}" in
+    tunnel)
+        shift
+        tun_args=(--remote "\$HOST_TARGET" --tunnel)
+        [[ -n "\$SSH_PORT" ]] && tun_args+=(-p "\$SSH_PORT")
+        [[ -n "\$SSH_KEY" ]] && tun_args+=(-i "\$SSH_KEY")
+        [[ -n "\$JUMP_HOST" ]] && tun_args+=(-J "\$JUMP_HOST")
+        [[ "\${1:-}" == "socks" || "\${1:-}" == "--socks" ]] && tun_args+=(--socks)
+        exec "\$CLI_CMD" "\${tun_args[@]}"
+        ;;
+    host)
+        shift
+        exec ssh "\${ssh_base[@]}" "\$HOST_TARGET" "\$@"
+        ;;
+    vm)
+        shift
+        vm_ip="\${1:-}"
+        [[ -n "\$vm_ip" ]] || { echo "Usage: ./connect-host.sh vm <VM_IP> [command...]" >&2; exit 1; }
+        shift
+        lab_key="\${SCRIPT_DIR}/id_rsa_lab"
+        if [[ ! -s "\$lab_key" ]]; then
+            umask 077
+            ssh "\${ssh_base[@]}" "\$HOST_TARGET" "cat ~/.ssh/id_rsa_lab" > "\$lab_key"
+            chmod 600 "\$lab_key"
+        fi
+        proxy_cmd="ssh"
+        [[ -n "\$SSH_PORT" ]] && proxy_cmd+=" -p \$(printf '%q' "\$SSH_PORT")"
+        [[ -n "\$SSH_KEY" ]] && proxy_cmd+=" -i \$(printf '%q' "\$SSH_KEY") -o IdentitiesOnly=yes"
+        [[ -n "\$JUMP_HOST" ]] && proxy_cmd+=" -J \$(printf '%q' "\$JUMP_HOST")"
+        proxy_cmd+=" -W %h:%p \$(printf '%q' "\$HOST_TARGET")"
+        exec ssh -i "\$lab_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \\
+            -o UserKnownHostsFile="\${SCRIPT_DIR}/known_hosts" \\
+            -o ProxyCommand="\$proxy_cmd" "ubuntu@\${vm_ip}" "\$@"
+        ;;
+    *)
+        cat <<'USAGE'
+Usage:
+  ./connect-host.sh tunnel [socks]        Auto-detect remote LXD subnets & open browser tunnel
+  ./connect-host.sh host [command...]     Open an SSH shell on the remote LXD host
+  ./connect-host.sh vm <VM_IP> [cmd...]   SSH directly into any inner lab VM via ProxyJump
+USAGE
+        ;;
+esac
+EOF
+    chmod 700 "$helper"
+}
+
 # Pulls <abs_remote_dir>/output into <local_output_dir> atomically with 0700/0600 permissions.
 remote_pull_outputs() {
-    local target_dest="$1" abs_remote_dir="$2" local_output_dir="$3"
-    shift 3
+    local target_dest="$1" abs_remote_dir="$2" local_output_dir="$3" ssh_port="$4" ssh_key="$5" jump_host="$6"
+    shift 6
     local -a ssh_opts=("$@")
-    local has_output="" stage_dir=""
+    local has_output="" stage_dir="" quick_flags=""
+
+    [[ -n "$ssh_port" ]] && quick_flags+=" -p ${ssh_port}"
+    [[ -n "$ssh_key" ]] && quick_flags+=" -i ${ssh_key/#"$HOME"/\~}"
+    [[ -n "$jump_host" ]] && quick_flags+=" -J ${jump_host}"
 
     has_output="$(ssh "${ssh_opts[@]}" "$target_dest" bash -s -- "$abs_remote_dir" <<'CHECK_OUT_EOF'
 set -euo pipefail
@@ -205,6 +465,7 @@ CHECK_OUT_EOF
                 log_warn "Failed to download deliverables from ${target_dest}:${abs_remote_dir}/output."
                 return 1
             fi
+            remote_write_host_helper "$stage_dir" "$target_dest" "$ssh_port" "$ssh_key" "$jump_host"
             mkdir -p "$(dirname "$local_output_dir")"
             rm -rf -- "$local_output_dir"
             mv "$stage_dir" "$local_output_dir"
@@ -213,6 +474,8 @@ CHECK_OUT_EOF
             print_section "Remote Deliverables Synced to Local Machine"
             ui_card_open "Downloaded Lab Output" "${target_dest}"
             ui_card_kv "Local folder" "$(lab_display_path "$local_output_dir")/"
+            ui_card_kv "Host helper" "$(lab_display_path "${local_output_dir}/connect-host.sh")"
+            ui_card_kv "Browser tunnel" "${LAB_CLI_NAME:-./orchestrate.sh} --remote ${target_dest}${quick_flags} --tunnel"
             if [[ -d "${local_output_dir}/student-kits" ]]; then
                 local kit_n=0
                 kit_n="$(find "${local_output_dir}/student-kits" -maxdepth 1 -name '*-kit.zip' 2>/dev/null | wc -l | tr -d ' ')"
@@ -249,7 +512,7 @@ run_remote_orchestrate() {
     shift
 
     local ssh_key="" ssh_port="" jump_host="" remote_dir="$REMOTE_DEFAULT_DIR" local_output_dir=""
-    local force_prep=0 prep_only=0 pull_only=0 no_pull=0 use_tmux=0
+    local force_prep=0 prep_only=0 pull_only=0 no_pull=0 use_tmux=0 tunnel_only=0 tunnel_mode="auto"
     local explicit_host_addr=0 local_pro_tokens="" remote_pro_tokens=""
     local -a fwd_args=() ssh_opts=() env_pairs=()
 
@@ -305,6 +568,14 @@ run_remote_orchestrate() {
                 ;;
             --no-pull)
                 no_pull=1
+                shift
+                ;;
+            --tunnel)
+                tunnel_only=1
+                shift
+                ;;
+            --socks)
+                tunnel_mode="socks"
                 shift
                 ;;
             --tmux)
@@ -424,9 +695,16 @@ run_remote_orchestrate() {
         log_info "Connected to Ubuntu ${r_os_ver} as '${r_user}' (remote workspace: ${abs_remote_dir})."
     fi
 
+    if (( tunnel_only == 1 )); then
+        local tun_rc=0
+        remote_run_tunnel "$target_dest" "$tunnel_mode" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || tun_rc=$?
+        cleanup_remote_mux
+        return "$tun_rc"
+    fi
+
     if (( pull_only == 1 )); then
         local pull_rc=0
-        remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "${ssh_opts[@]}" || pull_rc=$?
+        remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || pull_rc=$?
         cleanup_remote_mux
         return "$pull_rc"
     fi
@@ -481,6 +759,12 @@ run_remote_orchestrate() {
         env_pairs+=("TB_HOST_ADDRESS=${TB_HOST_ADDRESS:-$REMOTE_HOST}")
     fi
     env_pairs+=("TB_HOST_USER=${TB_HOST_USER:-$r_user}")
+    env_pairs+=("LAB_REMOTE_ACTIVE=1")
+    env_pairs+=("LAB_REMOTE_SSH_TARGET=${target_dest}")
+    env_pairs+=("LAB_REMOTE_CLI_CMD=${LAB_CLI_NAME:-./orchestrate.sh}")
+    [[ -n "$ssh_port" ]] && env_pairs+=("LAB_REMOTE_SSH_PORT=${ssh_port}")
+    [[ -n "$ssh_key" ]] && env_pairs+=("LAB_REMOTE_SSH_KEY_HINT=${ssh_key/#"$HOME"/\~}")
+    [[ -n "$jump_host" ]] && env_pairs+=("LAB_REMOTE_JUMP=${jump_host}")
 
     # Forward any valid version overrides exported in the caller's environment.
     local vkey="" vval=""
@@ -531,7 +815,7 @@ run_remote_orchestrate() {
         case "${fwd_args[0]:-}" in
             --prepare | --prep | --prepare-host | --preflight | --check | --version | -v | -h | --help) ;;
             *)
-                remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "${ssh_opts[@]}" || true
+                remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "$ssh_port" "$ssh_key" "$jump_host" "${ssh_opts[@]}" || true
                 ;;
         esac
     fi

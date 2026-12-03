@@ -152,10 +152,15 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
         fail "Temporary remote pro-tokens file was not deleted!"
     fi
 
-    # Local pulled deliverables must exist with 0700/0600 permissions!
+    # Local pulled deliverables & generated host helper must exist with 0700/0600 permissions!
     [[ -f "$LOCAL_PULL/student-kits/student01-kit.zip" ]] || fail "Pulled student01-kit.zip missing"
+    [[ -x "$LOCAL_PULL/connect-host.sh" ]] || fail "Generated connect-host.sh must be executable"
     [[ "$(stat -c %a "$LOCAL_PULL")" == "700" ]] || fail "Local output root must be 0700"
     [[ "$(stat -c %a "$LOCAL_PULL/student-kits/student01-kit.zip")" == "600" ]] || fail "Pulled kit zip must be 0600"
+    bash -n "$LOCAL_PULL/connect-host.sh"
+    helper_help="$("$LOCAL_PULL/connect-host.sh")"
+    assert_contains "$helper_help" "./connect-host.sh tunnel"
+    assert_contains "$helper_help" "./connect-host.sh vm"
 
     # When remote output/ is deleted (e.g. Destroy ALL), --pull-only cleans up local mirror too.
     rm -rf -- "$FAKE_REMOTE/output"
@@ -182,4 +187,95 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     [[ "$rel_resolved" == "/tmp/caller-dir/keys/ubuntu.pem" ]] || fail "Expected relative path against LAB_CALLER_PWD, got $rel_resolved"
 )
 
-echo "PASS: --remote target parsing, clean bundle streaming, auto-prep, token staging, and local output sync"
+# 6. Remote tunnel card detection (--remote, Cloud NAT SSH_CONNECTION, LAN SSH_CONNECTION, local silent) and --tunnel execution.
+(
+    lxc() {
+        case "$*" in
+            "network get lxdbr0 ipv4.address") echo "10.214.88.1/24" ;;
+            "network list --format csv") printf 'lxdbr0,bridge,YES\ndemo-uplink,bridge,YES\nlab-cmbr0,bridge,YES\n' ;;
+            *) return 0 ;;
+        esac
+    }
+
+    # Silent on purely local session:
+    unset SSH_CONNECTION LAB_REMOTE_ACTIVE TB_HOST_ADDRESS
+    local_hint="$(print_remote_tunnel_hint)"
+    [[ -z "$local_hint" ]] || fail "Local session without SSH_CONNECTION must not print remote tunnel card"
+
+    # --remote mode includes one-line --tunnel, sshuttle with --ssh-cmd, and SOCKS5:
+    rem_hint="$(
+        LAB_REMOTE_ACTIVE=1 \
+        LAB_REMOTE_SSH_TARGET="ubuntu@ec2.example.com" \
+        LAB_REMOTE_SSH_KEY_HINT="~/Downloads/ubuntu.pem" \
+        LAB_REMOTE_SSH_PORT="2222" \
+        LAB_REMOTE_CLI_CMD="lab-automation" \
+        print_remote_tunnel_hint
+    )"
+    assert_contains "$rem_hint" "lab-automation --remote ubuntu@ec2.example.com -p 2222 -i ~/Downloads/ubuntu.pem --tunnel"
+    assert_contains "$rem_hint" "sshuttle --ssh-cmd \"ssh -p 2222 -i ~/Downloads/ubuntu.pem\" -r ubuntu@ec2.example.com 10.214.88.0/24 172.30.0.0/16 172.31.0.0/16"
+    assert_contains "$rem_hint" "ssh -N -D 127.0.0.1:1080 -p 2222 -i ~/Downloads/ubuntu.pem ubuntu@ec2.example.com"
+
+    # Direct SSH from public IP into NAT'd cloud VM (e.g. EC2 172.31.x.x) uses <SERVER_PUBLIC_IP> placeholder:
+    nat_hint="$(USER=ubuntu SSH_CONNECTION="198.51.100.10 54321 172.31.12.34 22" print_remote_tunnel_hint)"
+    assert_contains "$nat_hint" "sshuttle -r ubuntu@<SERVER_PUBLIC_IP> 10.214.88.0/24 172.30.0.0/16 172.31.0.0/16"
+
+    # Direct SSH over LAN/VPN (private client -> private server) uses the server IP directly:
+    lan_hint="$(USER=ubuntu SSH_CONNECTION="10.10.1.5 54321 10.10.2.20 2222" print_remote_tunnel_hint)"
+    assert_contains "$lan_hint" "sshuttle --ssh-cmd \"ssh -p 2222\" -r ubuntu@10.10.2.20 10.214.88.0/24 172.30.0.0/16 172.31.0.0/16"
+
+    # Simulated `--remote ... --tunnel` executes the real discovery probe script and invokes sshuttle / ssh -D:
+    mkdir -p "$TMP/fake-xdg/lab-automation/cluster-manager" "$TMP/fake-bin"
+    printf 'SUBNET_PREFIX=172.31.0\n' > "$TMP/fake-xdg/lab-automation/cluster-manager/settings.env"
+    cat > "$TMP/fake-bin/lxc" <<'FAKE_LXC'
+#!/usr/bin/env bash
+case "$*" in
+    "network list --format csv") printf 'lxdbr0,bridge,YES\nlab-cmbr0,bridge,YES\n' ;;
+    "network get lxdbr0 ipv4.address") echo "10.214.88.1/24" ;;
+    "list --project default --format json")
+        cat <<'JSON'
+[{"name":"demo-microcloud-node-1","status":"Running","state":{"network":{"enp5s0":{"addresses":[{"family":"inet","scope":"global","address":"10.214.88.12"}]}}}}]
+JSON
+        ;;
+esac
+FAKE_LXC
+    chmod 0755 "$TMP/fake-bin/lxc"
+    printf 'DUMMY_KEY\n' > "$TMP/tun_key"
+    chmod 600 "$TMP/tun_key"
+    ssh() {
+        local args=("$@")
+        [[ "$*" == *"-O exit"* ]] && return 0
+        local last="${args[${#args[@]}-1]}"
+        local prev="${args[${#args[@]}-2]:-}"
+        if [[ "$prev" == "--" && "$last" == "lab-automation" ]]; then
+            cat >/dev/null || true
+            printf 'EUID=1000\nUSER=ubuntu\nOS_ID=ubuntu\nOS_VER=24.04\nHAS_TMUX=1\nNEEDS_PREP=0\nABS_REMOTE_DIR=/home/ubuntu/lab-automation\n'
+            return 0
+        fi
+        if [[ "$prev" == "--" && "$last" == "--discover-tunnel" ]]; then
+            local disc_script
+            disc_script="$(cat)"
+            XDG_STATE_HOME="$TMP/fake-xdg" PATH="$TMP/fake-bin:$PATH" bash -c "$disc_script"
+            return $?
+        fi
+        if [[ "$*" == *"-D 127.0.0.1:1080"* ]]; then
+            echo "STARTED_SOCKS: $*"
+            return 0
+        fi
+        return 0
+    }
+    sshuttle() {
+        echo "STARTED_SSHUTTLE: $*"
+    }
+
+    tun_out="$(run_remote_orchestrate "ubuntu@203.0.113.50:2222" -i "$TMP/tun_key" --tunnel)"
+    assert_contains "$tun_out" "https://10.214.88.12:8443"
+    assert_contains "$tun_out" "https://172.31.0.220"
+    assert_contains "$tun_out" "STARTED_SSHUTTLE:"
+    assert_contains "$tun_out" "-r ubuntu@203.0.113.50 10.214.88.0/24 172.31.0.0/16"
+
+    socks_out="$(run_remote_orchestrate "ubuntu@203.0.113.50:2222" -i "$TMP/tun_key" --tunnel --socks)"
+    assert_contains "$socks_out" "STARTED_SOCKS:"
+    assert_contains "$socks_out" "-D 127.0.0.1:1080"
+)
+
+echo "PASS: --remote target parsing, clean bundle streaming, auto-prep, token staging, tunnel discovery, and local output sync"

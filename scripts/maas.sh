@@ -419,6 +419,7 @@ maas_print_access() {
         ui_card_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash  (CLI profile 'admin')"
         ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
         ui_card_close
+        print_remote_tunnel_hint "172.31.0.0/16"
         return 0
     fi
     print_section "MAAS demo"
@@ -430,6 +431,7 @@ maas_print_access() {
     ui_card_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash  (CLI profile 'admin')"
     ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
     ui_card_close
+    print_remote_tunnel_hint "172.31.0.0/16"
 }
 
 maas_install() {

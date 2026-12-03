@@ -469,6 +469,7 @@ cos_print_access() {
         ui_card_kv "Host LXD" "untouched (no automatic host metrics or Loki configuration)"
         ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
         ui_card_close
+        print_remote_tunnel_hint "172.31.0.0/16"
         return 0
     fi
     print_section "COS Lite demo"
@@ -482,6 +483,7 @@ cos_print_access() {
     ui_card_kv "Monitored" "this host's LXD: metrics from $(cos_metrics_address), events to Loki"
     ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
     ui_card_close
+    print_remote_tunnel_hint "172.31.0.0/16"
 }
 
 cos_install() {

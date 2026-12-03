@@ -464,6 +464,7 @@ landscape_install() {
         ui_card_kv "Participant guide" "$(lab_display_path "$LANDSCAPE_PARTICIPANT_GUIDE")"
         ui_card_kv "Access" "IP URL directly; remote browsers need VPN/tunnel"
         ui_card_close
+        print_remote_tunnel_hint
         return 0
     fi
     landscape_read_pro_token
@@ -503,6 +504,7 @@ landscape_install() {
         ui_card_kv "Ubuntu Pro" "no token entered; rerun menu 10 to attach clients"
     fi
     ui_card_close
+    print_remote_tunnel_hint
 }
 
 landscape_destroy() {

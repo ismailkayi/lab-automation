@@ -470,6 +470,7 @@ lab_overview() {
     if [[ -n "$kits_dir" && -d "$kits_dir" ]] && compgen -G "${kits_dir}/*-kit.zip" >/dev/null; then
         print_kv "Participant kits" "$(lab_display_path "$kits_dir")"
     fi
+    print_remote_tunnel_hint
 }
 
 # Runs a Python probe inside a running lab VM; piped through cat to avoid snap lxc SIGPIPE.

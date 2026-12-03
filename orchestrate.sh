@@ -376,6 +376,127 @@ lab_display_path() {
     fi
 }
 
+lab_ip_is_rfc1918() {
+    local ip="${1:-}"
+    if [[ "$ip" =~ ^10\. ]] || [[ "$ip" =~ ^192\.168\. ]] || [[ "$ip" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]]; then
+        return 0
+    fi
+    return 1
+}
+
+lab_is_remote_session() {
+    [[ "${LAB_REMOTE_ACTIVE:-0}" == "1" || -n "${SSH_CONNECTION:-}" || -n "${TB_HOST_ADDRESS:-}" ]]
+}
+
+# Collects unique private LXD/service CIDRs active on this host (management bridge, 172.30.0.0/16, 172.31.0.0/16).
+lab_collect_host_tunnel_cidrs() {
+    local -a cidrs=() nets=()
+    local extra="" br="" addr="" cidr="" item=""
+
+    append_cidr() {
+        local c="${1:-}" existing=""
+        [[ -n "$c" && "$c" != "none" ]] || return 0
+        if [[ "$c" == 172.30.* && "$c" != "172.30.0.0/16" ]]; then
+            c="172.30.0.0/16"
+        elif [[ "$c" == 172.31.* && "$c" != "172.31.0.0/16" ]]; then
+            c="172.31.0.0/16"
+        fi
+        for existing in "${cidrs[@]}"; do
+            [[ "$existing" == "$c" ]] && return 0
+        done
+        cidrs+=("$c")
+    }
+
+    if command -v lxc >/dev/null 2>&1; then
+        for br in "${LXD_NETWORK_NAME:-}" "lxdbr0" "labbr0"; do
+            [[ -n "$br" ]] || continue
+            addr="$(lxc network get "$br" ipv4.address 2>/dev/null || true)"
+            if [[ "$addr" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+/24$ ]]; then
+                append_cidr "${BASH_REMATCH[1]}.0/24"
+                break
+            elif [[ "$addr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] && command -v python3 >/dev/null 2>&1; then
+                cidr="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$addr" 2>/dev/null || true)"
+                [[ -n "$cidr" ]] && { append_cidr "$cidr"; break; }
+            fi
+        done
+
+        mapfile -t nets < <(lxc network list --format csv 2>/dev/null | awk -F',' 'NF>0 {print $1}' || true)
+        for item in "${nets[@]}"; do
+            case "$item" in
+                *-uplink) append_cidr "172.30.0.0/16" ;;
+                lab-cmbr0 | lab-cosbr0 | lab-maasbr0) append_cidr "172.31.0.0/16" ;;
+            esac
+        done
+    fi
+
+    for extra in "$@"; do
+        append_cidr "$extra"
+    done
+
+    printf '%s' "${cidrs[*]}"
+}
+
+# Prints a ready-to-run laptop tunnel card whenever running over --remote or an SSH session.
+print_remote_tunnel_hint() {
+    lab_is_remote_session || return 0
+
+    local cidrs="" target="" port="" key_hint="" jump="" cli_cmd=""
+    local ssh_flags="" sshuttle_ssh_cmd="" quick_flags=""
+    cidrs="$(lab_collect_host_tunnel_cidrs "$@")"
+    [[ -n "$cidrs" ]] || cidrs="<mgmt-subnet> 172.30.0.0/16 172.31.0.0/16"
+
+    if [[ "${LAB_REMOTE_ACTIVE:-0}" == "1" && -n "${LAB_REMOTE_SSH_TARGET:-}" ]]; then
+        target="$LAB_REMOTE_SSH_TARGET"
+        port="${LAB_REMOTE_SSH_PORT:-}"
+        key_hint="${LAB_REMOTE_SSH_KEY_HINT:-}"
+        jump="${LAB_REMOTE_JUMP:-}"
+        cli_cmd="${LAB_REMOTE_CLI_CMD:-lab-automation}"
+    else
+        local ruser="${TB_HOST_USER:-${USER:-$(id -un)}}"
+        local rhost="${TB_HOST_ADDRESS:-}"
+        if [[ -z "$rhost" && -n "${SSH_CONNECTION:-}" ]]; then
+            local c_ip="" s_ip="" s_port=""
+            read -r c_ip _ s_ip s_port _ <<< "$SSH_CONNECTION"
+            if [[ -n "$s_ip" ]] && lab_ip_is_rfc1918 "$s_ip" && [[ -n "$c_ip" ]] && ! lab_ip_is_rfc1918 "$c_ip"; then
+                rhost="<SERVER_PUBLIC_IP>"
+            else
+                rhost="${s_ip:-<SERVER_IP>}"
+            fi
+            [[ -n "$s_port" && "$s_port" != "22" ]] && port="$s_port"
+        fi
+        [[ -n "$rhost" ]] || rhost="<SERVER_IP>"
+        target="${ruser}@${rhost}"
+        cli_cmd="lab-automation"
+    fi
+
+    if [[ -n "$port" ]]; then
+        ssh_flags+=" -p ${port}"
+        quick_flags+=" -p ${port}"
+    fi
+    if [[ -n "$key_hint" ]]; then
+        ssh_flags+=" -i ${key_hint}"
+        quick_flags+=" -i ${key_hint}"
+    fi
+    if [[ -n "$jump" ]]; then
+        ssh_flags+=" -J ${jump}"
+        quick_flags+=" -J ${jump}"
+    fi
+    ssh_flags="${ssh_flags# }"
+
+    if [[ -n "$ssh_flags" ]]; then
+        sshuttle_ssh_cmd="--ssh-cmd \"ssh ${ssh_flags}\" "
+    fi
+
+    echo ""
+    ui_card_open "Remote Browser & SSH Access" "run on your laptop"
+    if [[ "${LAB_REMOTE_ACTIVE:-0}" == "1" ]]; then
+        ui_card_kv "One-line tunnel" "${cli_cmd} --remote ${target}${quick_flags} --tunnel"
+    fi
+    ui_card_kv "Linux / macOS" "sshuttle ${sshuttle_ssh_cmd}-r ${target} ${cidrs}"
+    ui_card_kv "SOCKS5 (:1080)" "ssh -N -D 127.0.0.1:1080${ssh_flags:+ ${ssh_flags}} ${target}"
+    ui_card_close
+}
+
 round_down_even() {
     local value="$1"
     local minimum="${2:-2}"
@@ -3608,6 +3729,11 @@ deploy_lab() {
             print_kv "Kubeconfig" "lxc exec <prefix>-ctrl -- sudo -u ubuntu -H juju run k8s/leader get-kubeconfig -m lab-controller:k8s-lab"
         fi
     fi
+    if [[ "${DEPLOYMENT_SCOPE:-single}" != "batch" ]]; then
+        local hint_extra=""
+        [[ "$scenario" == "microcloud" ]] && hint_extra="172.30.0.0/16"
+        print_remote_tunnel_hint ${hint_extra:+"$hint_extra"}
+    fi
 }
 
 run_batch_deployments() {
@@ -3975,18 +4101,35 @@ destroy_menu() {
     done
 }
 
+print_menu_group() {
+    local title="$1"
+    if ui_tty; then
+        printf '  %b▸ %s%b\n' "$BOLD_CYAN" "$title" "$NC"
+    else
+        printf '  ▸ %s\n' "$title"
+    fi
+}
+
 environment_management_menu() {
     local choice=""
     while true; do
-        print_section "Environment Management"
-        echo "  1) Environment details & access (nodes, OVN uplinks, service logins, CSV)"
-        echo "  2) Student lab status & progress (cluster health, joined nodes, OVN, Ubuntu Pro)"
-        echo "  3) Start / Stop environments (per-lab, prefix, service or all)"
-        echo "  4) Reset demo environments (restore MAAS, COS, Landscape & DR demos)"
-        echo "  5) Regenerate participant access cards (SSH tunnels & optional Pro tokens)"
-        echo "  6) Host & network preflight check (KVM, LXD, firewall & allowlist)"
-        echo "  7) Destroy environments (single, prefix 'p', or destroy ALL 'a')"
-        echo "  0) Back to the main menu"
+        print_section "ENVIRONMENT MANAGEMENT"
+        print_menu_group "Status & Visibility"
+        echo "    1) Environment details & access (nodes, OVN uplinks, service logins, CSV)"
+        echo "    2) Student lab status & progress (cluster health, DR, CM, Ubuntu Pro)"
+        echo ""
+        print_menu_group "Power & Demo Lifecycle"
+        echo "    3) Start / Stop environments (per-lab, prefix, service or all)"
+        echo "    4) Reset demo environments (restore MAAS, COS, Landscape & DR demos)"
+        echo ""
+        print_menu_group "Classroom & Host Readiness"
+        echo "    5) Regenerate participant cards & kits (SSH tunnels & optional Pro tokens)"
+        echo "    6) Host & network preflight check (KVM, LXD, firewall & allowlist)"
+        echo ""
+        print_menu_group "Teardown"
+        echo "    7) Destroy environments (single, prefix 'p', or destroy ALL 'a')"
+        echo ""
+        echo "    0) Back to the main menu"
         echo ""
         read -r -p "Select management action: " choice || { echo ""; return 0; }
         choice="${choice//[[:space:]]/}"

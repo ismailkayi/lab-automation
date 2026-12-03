@@ -2,6 +2,17 @@
 
 All notable changes to Canonical Lab Automation are documented in this file.
 
+## [Unreleased]
+
+### Added & Changed
+
+- **Automatic Remote Tunnel Detection, `--tunnel`, and `connect-host.sh`**
+  - Automatically detects `--remote` and direct SSH sessions (`$SSH_CONNECTION`, including 1:1 Cloud NAT awareness) and prints a **Remote Browser & SSH Access** card (`sshuttle` + SOCKS5 `:1080`) with live host subnets across all Full/Demo deployment summaries and `--overview`.
+  - Added `lab-automation --remote user@host [-i key.pem] --tunnel [--socks]` to auto-discover remote LXD/service subnets and active Web UIs (MicroCloud `:8443`, Cluster Manager, Keycloak, COS Grafana, MAAS, Landscape) and launch `sshuttle` or an OpenSSH SOCKS5 proxy in one command.
+  - Generates an executable `connect-host.sh` helper (`tunnel`, `host`, and `vm <VM_IP>` ProxyJump SSH) inside `remote-outputs/<host>/`.
+- **Grouped Menu 13 (`Manage Environments`) Layout**
+  - Organized the 7 management options under clear `▸` subheadings (**Status & Visibility**, **Power & Demo Lifecycle**, **Classroom & Host Readiness**, **Teardown**) while preserving existing option numbers.
+
 ## [1.1.1] - 2026-12-03
 
 ### Fixed & Changed

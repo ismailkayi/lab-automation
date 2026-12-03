@@ -33,11 +33,15 @@ your laptop:
 
 ```bash
 lab-automation --remote ubuntu@<SERVER_IP> -i ~/.ssh/key.pem
+lab-automation --remote ubuntu@<SERVER_IP> -i ~/.ssh/key.pem --tunnel
 ```
 
 It pushes the code to the server, prepares the host automatically on first run,
-opens the interactive menu, and downloads generated student kits and summaries
-back to `~/lab-automation/remote-outputs/<SERVER_IP>/`.
+opens the interactive menu, downloads generated kits/summaries (plus a
+`connect-host.sh` helper) back to `~/lab-automation/remote-outputs/<SERVER_IP>/`,
+and with `--tunnel` auto-detects remote LXD/service subnets (`sshuttle` or
+SOCKS5 `:1080`) so you can open MicroCloud, Cluster Manager, Grafana, MAAS, and
+Landscape UIs directly in your laptop browser.
 
 ---
 
@@ -70,6 +74,8 @@ lab-automation --start <target|all>     # Start a lab, prefix (e.g. student), se
 lab-automation --stop <target|all>      # Pause environments to free host RAM
 lab-automation --reset-demos            # Reset MAAS, COS, Landscape & 2-Site DR demos in place
 lab-automation --remote user@host       # Push & run against a remote Ubuntu Server over SSH
+lab-automation --remote user@host --tunnel
+                                        # Auto-detect remote LXD subnets & open browser tunnel
 lab-automation --prepare                # Re-verify host tools, LXD defaults & SSH key
 lab-automation --update [tag|branch]    # Update in place without touching running VMs or state
 lab-automation --version                # Show installed version and path

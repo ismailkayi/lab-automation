@@ -266,6 +266,9 @@ run_main() {
     destroy_menu() { echo "sub_destroy"; }
     TRAINING_CARDS_DIR="$TMP/cards"
     env_out="$(environment_management_menu <<< $'1\n2\n3\n4\n5\n6\n7\n0' 2>&1)" || fail "environment_management_menu failed"
+    for heading in "▸ Status & Visibility" "▸ Power & Demo Lifecycle" "▸ Classroom & Host Readiness" "▸ Teardown"; do
+        assert_contains "$env_out" "$heading"
+    done
     for sub in sub_overview sub_progress sub_power sub_reset sub_cards sub_preflight sub_destroy; do
         assert_contains "$env_out" "$sub"
     done

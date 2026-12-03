@@ -78,6 +78,9 @@ Run `lab-automation` from your laptop against any SSH-reachable Ubuntu Server
 # Interactive menu (native local terminal scrollback & copy/paste)
 lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem
 
+# One-command browser & subnet tunnel (auto-discovers remote LXD/service CIDRs & Web UIs)
+lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem --tunnel
+
 # Optional disconnect-safe remote tmux session (50k history + mouse wheel scroll)
 lab-automation --remote ubuntu@203.0.113.50 -i ~/.ssh/partner.pem --tmux
 
@@ -92,7 +95,13 @@ lab-automation --remote ubuntu@203.0.113.50 --pull-only
 - Streams only code files to `~/lab-automation` on the server, auto-runs host
   preparation on first connection, resets the multiplexed `ControlMaster` socket
   so new `lxd` group membership activates immediately, and pulls remote
-  `./output/` into `~/lab-automation/remote-outputs/<host>/` (`0700`).
+  `./output/` (along with an executable `connect-host.sh` helper for `tunnel`,
+  `host`, and `vm <VM_IP>` ProxyJump SSH) into
+  `~/lab-automation/remote-outputs/<host>/` (`0700`).
+- Whenever you deploy a full lab or demo service over `--remote` (or inside any
+  direct SSH session via `$SSH_CONNECTION`), the completion summary and
+  `--overview` automatically display a **Remote Browser & SSH Access** card with
+  pre-filled `sshuttle` and SOCKS5 commands for the active host subnets.
 
 ---
 
