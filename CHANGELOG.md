@@ -2,6 +2,19 @@
 
 All notable changes to Canonical Lab Automation are documented in this file.
 
+## [1.1.1] - 2026-12-03
+
+### Fixed & Changed
+
+- **Native Terminal Scrollback by Default in `--remote` + Smooth `--tmux` Option**
+  - `--remote` now runs interactive sessions directly over SSH (`ServerAliveInterval=30`) by default so native terminal scrollbars, mouse-wheel scrolling, drag-selection copy/paste, and post-exit scrollback work identically to local runs.
+  - Added explicit `--tmux` opt-in for unstable networks, running on an isolated `tmux -L lab-automation` socket with `history-limit 50000` and `mouse on` enabled automatically.
+- **Caller Working Directory Preservation (`LAB_CALLER_PWD`) & Accurate Output Paths**
+  - When `lab-automation` is invoked from outside `~/lab-automation`, relative CLI path arguments (`-i`/`--ssh-key`, `--pro-tokens`, `--local-output`, `--source-dir`, `--bin-dir`) resolve against the caller's shell directory, and displayed output paths use copy-pasteable `~/...` paths (with trailing `/` and directory contents summaries) instead of misleading `./...` paths.
+- **Consistent `lab-automation` Subcommand `--help` & Error Hints**
+  - Added `--help` support across all 14 CLI subcommands (`--prepare`, `--preflight`, `--overview`, `--progress`, `--cards`, `--start`, `--stop`, `--reset-demos`, `--cache`, `--remote`, `--update`, `--uninstall`, `--version`) and eliminated hardcoded `./orchestrate.sh`, `prep_host.sh`, and `./scripts/` path leaks when invoked via `lab-automation`.
+  - Scoped `--uninstall --bin-dir <dir>` exclusively to the specified directory.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

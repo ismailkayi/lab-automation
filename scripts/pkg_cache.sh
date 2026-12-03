@@ -494,6 +494,22 @@ pkg_cache_menu() {
 pkg_cache_cli() {
     local subcmd="${1:-status}"
     case "$subcmd" in
+        -h | --help)
+            local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+            cat <<EOF
+Usage:
+  ${cmd} --cache [status|enable|warm|warm-snaps|disable|purge]
+
+Actions:
+  status       Show APT cache container, LXD base image & snap blob cache status (default)
+  enable       Start/update the host APT cache container and warm LXD base images
+  warm         Enable APT cache, warm LXD base images, and pre-download all product snaps
+  warm-snaps   Pre-download MicroCloud, Kubernetes & Juju .snap/.assert blobs only
+  disable      Remove the APT cache container (keeps cached .snap blobs)
+  purge        Remove both the APT cache container and all cached .snap blobs
+EOF
+            return 0
+            ;;
         enable)
             detect_lxd_defaults
             pkg_cache_warm_images

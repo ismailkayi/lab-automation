@@ -227,7 +227,7 @@ ensure_lxd() {
     add_done "LXD access validated for ${TARGET_USER}"
 
     if [[ "$LXD_GROUP_REFRESH_REQUIRED" == true ]]; then
-        add_warn "Open a new login session or run 'newgrp lxd' before ./orchestrate.sh"
+        add_warn "Open a new login session or run 'newgrp lxd' before running '${LAB_CLI_NAME:-./orchestrate.sh}'"
     fi
 }
 
@@ -364,13 +364,13 @@ main() {
     initialize_tofu
     print_summary
 
-    if command -v lab-automation >/dev/null 2>&1; then
+    if command -v lab-automation >/dev/null 2>&1 || [[ "${LAB_CLI_NAME:-}" == "lab-automation" ]]; then
         log_success "Host preparation completed. You can now run 'lab-automation' (or 'lab-automation --help')."
     elif [[ "$LXD_GROUP_REFRESH_REQUIRED" == true ]]; then
         log_warn "Host preparation is complete, but this shell has stale group membership."
-        log_warn "Run 'newgrp lxd' or open a new login session, then run ./orchestrate.sh."
+        log_warn "Run 'newgrp lxd' or open a new login session, then run '${LAB_CLI_NAME:-./orchestrate.sh}'."
     else
-        log_success "Host preparation completed. You can now run ./orchestrate.sh"
+        log_success "Host preparation completed. You can now run '${LAB_CLI_NAME:-./orchestrate.sh}'"
     fi
 }
 

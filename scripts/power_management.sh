@@ -206,6 +206,23 @@ power_cli_control() {
     local -a kinds=() ids=() labels=() states=() matched_idx=()
     local i=0 ws_prefix=""
 
+    if [[ "$target" == "-h" || "$target" == "--help" ]]; then
+        local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+        cat <<EOF
+Usage:
+  ${cmd} --${action} <target>
+
+Targets:
+  <lab_or_prefix>   Lab workspace or name prefix (e.g. student01 or student)
+  cluster-manager   Shared Cluster Manager VM
+  landscape         Shared Landscape VM (and demo client containers)
+  cos               Shared COS Lite VM
+  maas              Shared MAAS VM
+  all               All installed labs and services in dependency order
+EOF
+        return 0
+    fi
+
     if [[ -z "$target" ]]; then
         log_warn "--${action} requires a target (<lab_or_prefix>, cluster-manager, landscape, cos, maas, or all)."
         return 1

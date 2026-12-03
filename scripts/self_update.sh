@@ -27,19 +27,19 @@ run_self_update() {
     while (( $# > 0 )); do
         case "$1" in
             -h | --help)
-                cat <<'EOF'
+                local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+                cat <<EOF
 Usage:
-  ./orchestrate.sh --update [REF] [--prep] [--force] [--source-dir DIR]
-  lab-automation --update [REF]
+  ${cmd} --update [REF] [--prep] [--force] [--source-dir DIR]
 
 Updates Canonical Lab Automation in place without touching running VMs,
 OpenTofu workspaces (terraform.tfstate.d/), inventories, or ./output/ files.
 Automatically backs up OpenTofu state before updating.
 
 Examples:
-  lab-automation --update                 Update current branch (or main) to latest
-  lab-automation --update v1.1.0          Switch to release tag v1.1.0
-  lab-automation --update staging         Switch to staging branch
+  ${cmd} --update                 Update current branch (or main) to latest
+  ${cmd} --update v1.1.0          Switch to release tag v1.1.0
+  ${cmd} --update staging         Switch to staging branch
 EOF
                 return 0
                 ;;
@@ -48,10 +48,15 @@ EOF
                 update_args+=("$1")
                 shift
                 ;;
-            --ref | --branch | --source-dir | --bin-dir)
+            --ref | --branch)
                 [[ -n "${2:-}" ]] || { log_warn "$1 requires a value."; return 1; }
-                [[ "$1" == "--ref" || "$1" == "--branch" ]] && saw_ref_flag=1
+                saw_ref_flag=1
                 update_args+=("$1" "$2")
+                shift 2
+                ;;
+            --source-dir | --bin-dir)
+                [[ -n "${2:-}" ]] || { log_warn "$1 requires a value."; return 1; }
+                update_args+=("$1" "$(lab_resolve_caller_path "$2")")
                 shift 2
                 ;;
             --force | --no-launcher | --user-bin)
@@ -93,6 +98,17 @@ EOF
 }
 
 run_self_uninstall() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+        cat <<EOF
+Usage:
+  ${cmd} --uninstall [--bin-dir DIR]
+
+Removes the global 'lab-automation' CLI launcher while preserving your
+installation directory, running VMs, OpenTofu state, and ./output/ files.
+EOF
+        return 0
+    fi
     if [[ ! -r "${SCRIPT_DIR}/install.sh" ]]; then
         log_warn "Cannot find ${SCRIPT_DIR}/install.sh for --uninstall."
         return 1

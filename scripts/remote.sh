@@ -79,9 +79,10 @@ remote_pack_code_bundle() {
 }
 
 remote_print_usage() {
-    cat <<'EOF'
+    local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+    cat <<EOF
 Usage:
-  ./orchestrate.sh --remote [user@]host[:port] [remote-options] [--] [orchestrate-args...]
+  ${cmd} --remote [user@]host[:port] [remote-options] [--] [args...]
 
 Remote options:
   -i, --ssh-key FILE        Local SSH private key used to connect to the remote Ubuntu server
@@ -89,20 +90,21 @@ Remote options:
   -J, --jump HOST           SSH ProxyJump bastion (e.g. jumpuser@bastion.example.com)
   --remote-dir DIR          Target directory on the remote server (default: ~/lab-automation)
   --local-output DIR        Local folder for pulled deliverables (default: ./remote-outputs/<host>)
-  --prep                    Force running ./prep_host.sh on the remote server before execution
-  --prep-only               Run ./prep_host.sh on the remote server and exit
+  --prep                    Force host preparation on the remote server before execution
+  --prep-only               Prepare the remote host and exit
   --pull-only               Pull existing ./output/ from the remote server without running actions
   --no-pull                 Skip pulling ./output/ back to this machine after execution
-  --no-tmux                 Run interactive menu directly over SSH without remote tmux protection
+  --tmux                    Run interactive menu inside a disconnect-safe remote tmux session
+                            (with 50,000-line history & mouse wheel scroll enabled)
   -h, --help                Show this help message
 
 Examples:
-  ./orchestrate.sh --remote ubuntu@203.0.113.50
-  ./orchestrate.sh --remote ubuntu@203.0.113.50 -i ~/.ssh/partner_ed25519
-  ./orchestrate.sh --remote ubuntu@203.0.113.50 --preflight
-  ./orchestrate.sh --remote ubuntu@203.0.113.50 --progress
-  ./orchestrate.sh --remote ubuntu@203.0.113.50 --cards --pro-tokens ~/pro-tokens.txt
-  ./orchestrate.sh --remote ubuntu@203.0.113.50 --pull-only
+  ${cmd} --remote ubuntu@203.0.113.50
+  ${cmd} --remote ubuntu@203.0.113.50 -i ~/.ssh/partner_ed25519
+  ${cmd} --remote ubuntu@203.0.113.50 --preflight
+  ${cmd} --remote ubuntu@203.0.113.50 --progress
+  ${cmd} --remote ubuntu@203.0.113.50 --cards --pro-tokens ~/pro-tokens.txt
+  ${cmd} --remote ubuntu@203.0.113.50 --pull-only
 EOF
 }
 
@@ -210,13 +212,21 @@ CHECK_OUT_EOF
 
             print_section "Remote Deliverables Synced to Local Machine"
             ui_card_open "Downloaded Lab Output" "${target_dest}"
-            ui_card_kv "Local folder" "$(lab_display_path "$local_output_dir")"
-            [[ -d "${local_output_dir}/student-kits" ]] && \
-                ui_card_kv "Student kits" "$(lab_display_path "${local_output_dir}/student-kits")"
+            ui_card_kv "Local folder" "$(lab_display_path "$local_output_dir")/"
+            if [[ -d "${local_output_dir}/student-kits" ]]; then
+                local kit_n=0
+                kit_n="$(find "${local_output_dir}/student-kits" -maxdepth 1 -name '*-kit.zip' 2>/dev/null | wc -l | tr -d ' ')"
+                ui_card_kv "Student kits" "$(lab_display_path "${local_output_dir}/student-kits")/ (${kit_n} zip)"
+            fi
             [[ -d "${local_output_dir}/student-cards" ]] && \
-                ui_card_kv "Student cards" "$(lab_display_path "${local_output_dir}/student-cards")"
-            [[ -d "${local_output_dir}/instructor" ]] && \
-                ui_card_kv "Instructor files" "$(lab_display_path "${local_output_dir}/instructor")"
+                ui_card_kv "Student cards" "$(lab_display_path "${local_output_dir}/student-cards")/"
+            if [[ -d "${local_output_dir}/instructor" ]]; then
+                local inst_files=""
+                inst_files="$(cd "${local_output_dir}/instructor" && find . -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort | paste -sd ', ' - || true)"
+                ui_card_kv "Instructor files" "$(lab_display_path "${local_output_dir}/instructor")/${inst_files:+ (${inst_files})}"
+            fi
+            [[ -d "${local_output_dir}/shared-services" ]] && \
+                ui_card_kv "Shared services" "$(lab_display_path "${local_output_dir}/shared-services")/"
             ui_card_close
             ;;
         missing | empty)
@@ -239,7 +249,7 @@ run_remote_orchestrate() {
     shift
 
     local ssh_key="" ssh_port="" jump_host="" remote_dir="$REMOTE_DEFAULT_DIR" local_output_dir=""
-    local force_prep=0 prep_only=0 pull_only=0 no_pull=0 use_tmux=1
+    local force_prep=0 prep_only=0 pull_only=0 no_pull=0 use_tmux=0
     local explicit_host_addr=0 local_pro_tokens="" remote_pro_tokens=""
     local -a fwd_args=() ssh_opts=() env_pairs=()
 
@@ -253,7 +263,7 @@ run_remote_orchestrate() {
         case "$1" in
             -i | --ssh-key)
                 [[ -n "${2:-}" ]] || { log_warn "$1 requires a key file path."; return 1; }
-                ssh_key="$2"
+                ssh_key="$(lab_resolve_caller_path "$2")"
                 shift 2
                 ;;
             -p | --port)
@@ -277,7 +287,7 @@ run_remote_orchestrate() {
                 ;;
             --local-output)
                 [[ -n "${2:-}" ]] || { log_warn "--local-output requires a local directory path."; return 1; }
-                local_output_dir="$2"
+                local_output_dir="$(lab_resolve_caller_path "$2")"
                 shift 2
                 ;;
             --prep)
@@ -297,6 +307,10 @@ run_remote_orchestrate() {
                 no_pull=1
                 shift
                 ;;
+            --tmux)
+                use_tmux=1
+                shift
+                ;;
             --no-tmux)
                 use_tmux=0
                 shift
@@ -310,7 +324,7 @@ run_remote_orchestrate() {
                 while (( $# > 0 )); do
                     [[ "$1" == "--host-address" ]] && explicit_host_addr=1
                     if [[ "$1" == "--pro-tokens" && -n "${2:-}" ]]; then
-                        local_pro_tokens="$2"
+                        local_pro_tokens="$(lab_resolve_caller_path "$2")"
                         fwd_args+=("--pro-tokens" "__REMOTE_PRO_TOKENS__")
                         shift 2
                         continue
@@ -323,7 +337,7 @@ run_remote_orchestrate() {
             *)
                 [[ "$1" == "--host-address" ]] && explicit_host_addr=1
                 if [[ "$1" == "--pro-tokens" && -n "${2:-}" ]]; then
-                    local_pro_tokens="$2"
+                    local_pro_tokens="$(lab_resolve_caller_path "$2")"
                     fwd_args+=("--pro-tokens" "__REMOTE_PRO_TOKENS__")
                     shift 2
                     continue
@@ -400,7 +414,7 @@ run_remote_orchestrate() {
     if [[ "$r_euid" == "0" ]]; then
         cleanup_remote_mux
         log_warn "Remote SSH target ${target_dest} logged in as root."
-        log_warn "Connect as a non-root sudo user instead (for example: ./orchestrate.sh --remote ubuntu@${REMOTE_HOST})."
+        log_warn "Connect as a non-root sudo user instead (for example: ${LAB_CLI_NAME:-./orchestrate.sh} --remote ubuntu@${REMOTE_HOST})."
         return 1
     fi
 
@@ -427,16 +441,16 @@ run_remote_orchestrate() {
 
     if (( force_prep == 1 || r_needs_prep == 1 )); then
         if (( force_prep == 1 )); then
-            log_info "Running ./prep_host.sh on ${target_dest} (--prep requested)..."
+            log_info "Preparing remote host ${target_dest} (--prep requested)..."
         else
-            log_info "Remote host is missing LXD/OpenTofu/Ansible prerequisites; running ./prep_host.sh on ${target_dest}..."
+            log_info "Remote host is missing LXD/OpenTofu/Ansible prerequisites; preparing ${target_dest}..."
         fi
         local -a prep_tty=()
         [[ -t 0 && -t 1 ]] && prep_tty=(-t)
         if ! ssh "${prep_tty[@]}" "${ssh_opts[@]}" "$target_dest" \
             "cd $(printf '%q' "$abs_remote_dir") && ./prep_host.sh"; then
             cleanup_remote_mux
-            log_warn "Remote ./prep_host.sh failed on ${target_dest}."
+            log_warn "Remote host preparation failed on ${target_dest}."
             return 1
         fi
         # Reset ControlMaster so subsequent SSH sessions pick up newly added 'lxd' group membership!
@@ -494,8 +508,10 @@ run_remote_orchestrate() {
     if (( is_interactive_menu == 1 && use_tmux == 1 && r_has_tmux == 1 )); then
         local q_inner="" q_tmux=""
         printf -v q_inner '%q' "$inner_cmd"
-        printf -v q_tmux 'tmux new-session -A -s %q %q' "$REMOTE_TMUX_SESSION" "bash -c ${q_inner}"
-        log_info "Opening disconnect-safe remote tmux session '${REMOTE_TMUX_SESSION}' on ${target_dest} (detach anytime with Ctrl-B D)..."
+        printf -v q_tmux 'tmux -L lab-automation new-session -A -s %q %q \; set-option -g history-limit 50000 \; set-option -g mouse on' \
+            "$REMOTE_TMUX_SESSION" "bash -c ${q_inner}"
+        log_info "Opening disconnect-safe remote tmux session '${REMOTE_TMUX_SESSION}' on ${target_dest}..."
+        log_info "Tip: mouse wheel scrolls; hold Shift while dragging to copy text, or detach with Ctrl-B D."
         remote_runner="if [[ \" \$(id -nG) \" != *\" lxd \"* ]] && getent group lxd 2>/dev/null | grep -Eq \"(^|:|,)\$(id -un)(,|\$)\"; then exec sg lxd -c $(printf '%q' "$q_tmux"); else exec ${q_tmux}; fi"
     else
         remote_runner="if [[ \" \$(id -nG) \" != *\" lxd \"* ]] && getent group lxd 2>/dev/null | grep -Eq \"(^|:|,)\$(id -un)(,|\$)\"; then exec sg lxd -c $(printf '%q' "$inner_cmd"); else eval $(printf '%q' "$inner_cmd"); fi"

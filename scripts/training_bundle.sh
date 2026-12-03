@@ -1449,7 +1449,7 @@ tb_cli_main() {
                 ;;
             --pro-tokens)
                 [[ -n "${2:-}" ]] || { log_warn "--pro-tokens requires a file path."; return 1; }
-                TB_PRO_TOKENS_FILE="$2"
+                TB_PRO_TOKENS_FILE="$(lab_resolve_caller_path "$2")"
                 shift 2
                 ;;
             --host-address)
@@ -1458,12 +1458,19 @@ tb_cli_main() {
                 shift 2
                 ;;
             -h | --help)
-                cat <<'EOF'
+                local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+                cat <<EOF
 Usage:
-  ./scripts/training_bundle.sh [--pro-tokens FILE] [--host-address HOST]
-      Run the interactive one-step MicroCloud Training + Shared Services setup.
-  ./scripts/training_bundle.sh --cards [--pro-tokens FILE] [--host-address HOST]
-      Regenerate participant access cards and instructor summary from current state.
+  ${cmd} --cards [--pro-tokens FILE] [--host-address HOST]
+
+Regenerates per-participant access cards (./output/student-cards/),
+distribution kits (./output/student-kits/<lab>-kit.zip), and
+./output/instructor/instructor-summary.txt from the current lab state.
+
+Options:
+  --pro-tokens FILE     Private file (mode 600, one token per line) to embed per student
+  --host-address HOST   Lab host IP/FQDN to pre-fill in connect.sh, connect.ps1 & cards
+  -h, --help            Show this help message
 EOF
                 return 0
                 ;;

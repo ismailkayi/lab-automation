@@ -163,13 +163,23 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     [[ ! -d "$LOCAL_PULL" ]] || fail "Cleared remote output must also remove stale local output mirror"
 )
 
-# 5. CLI help wiring.
+# 5. CLI help wiring, caller-cwd path display, and relative path resolution.
 (
     help_out="$("${REPO_ROOT}/orchestrate.sh" --help 2>&1)"
     assert_contains "$help_out" "--remote"
     rem_help="$("${REPO_ROOT}/orchestrate.sh" --remote --help 2>&1)"
     assert_contains "$rem_help" "--pull-only"
     assert_contains "$rem_help" "--ssh-key"
+    assert_contains "$rem_help" "--tmux"
+
+    # When invoked from SCRIPT_DIR, lab_display_path uses './'; from another directory, it uses '~/...' or absolute path.
+    same_disp="$(LAB_CALLER_PWD="$SCRIPT_DIR" lab_display_path "${SCRIPT_DIR}/remote-outputs/host1")"
+    [[ "$same_disp" == "./remote-outputs/host1" ]] || fail "Expected ./remote-outputs/host1, got $same_disp"
+    other_disp="$(LAB_CALLER_PWD="/tmp" lab_display_path "${HOME}/lab-automation/remote-outputs/host1")"
+    [[ "$other_disp" == "~/lab-automation/remote-outputs/host1" ]] || fail "Expected ~/lab-automation/remote-outputs/host1, got $other_disp"
+
+    rel_resolved="$(LAB_CALLER_PWD="/tmp/caller-dir" lab_resolve_caller_path "keys/ubuntu.pem")"
+    [[ "$rel_resolved" == "/tmp/caller-dir/keys/ubuntu.pem" ]] || fail "Expected relative path against LAB_CALLER_PWD, got $rel_resolved"
 )
 
 echo "PASS: --remote target parsing, clean bundle streaming, auto-prep, token staging, and local output sync"

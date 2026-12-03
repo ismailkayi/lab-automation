@@ -398,11 +398,12 @@ How `--remote` works:
    `~/.ssh/id_rsa_lab` is missing on the remote server (or `--prep` is passed),
    runs `./prep_host.sh` automatically and refreshes the SSH session so new
    `lxd` group membership takes effect immediately.
-4. **Disconnect-safe interactive `tmux`:** interactive menu runs attach to a
-   persistent `tmux` session (`lab-automation`) on the remote server (`--no-tmux`
-   disables this). If laptop Wi-Fi or VPN drops mid-deployment, the remote run
-   continues uninterrupted and re-running the same `--remote` command reattaches
-   to it.
+4. **Native scrollback by default + optional `--tmux` disconnect protection:**
+   runs directly over SSH by default so your local terminal scrollbar, mouse
+   wheel, and text copy-paste work natively. For long unattended deployments over
+   unstable Wi-Fi/VPN, pass `--tmux` to run inside a persistent remote `tmux`
+   session (`lab-automation`, with 50,000-line history and mouse-wheel scroll
+   enabled) that you can reattach to anytime.
 5. **Automatic deliverable download & tunnel prefill:** sets `TB_HOST_ADDRESS`
    and `TB_HOST_USER` to the remote SSH endpoint automatically, securely stages
    and deletes any local `--pro-tokens` file, and downloads the remote

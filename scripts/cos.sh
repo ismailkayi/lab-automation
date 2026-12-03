@@ -205,7 +205,7 @@ cos_ensure_infrastructure() {
     fi
 
     if ! cos_lxc info "local:${COS_VM}" >/dev/null 2>&1; then
-        [[ -n "$LXD_STORAGE_POOL" ]] || { log_warn "No LXD storage pool selected. Run through orchestrate.sh."; return 1; }
+        [[ -n "$LXD_STORAGE_POOL" ]] || { log_warn "No LXD storage pool selected. Run through ${LAB_CLI_NAME:-./orchestrate.sh}."; return 1; }
         check_service_resources "COS Lite" "$COS_VM_MEMORY_GIB" "$COS_VM_DISK_GIB" || return 1
         log_info "Creating VM ${COS_VM} (${COS_VM_CPU} vCPU, ${COS_VM_MEMORY_GIB} GiB RAM, ${COS_VM_DISK_GIB} GiB disk)."
         cos_lxc launch "$COS_VM_IMAGE" "local:${COS_VM}" --vm --network "$COS_NETWORK" \

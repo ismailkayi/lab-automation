@@ -243,7 +243,7 @@ landscape_ensure_instance() {
         fi
     else
         [[ -n "$LXD_NETWORK_NAME" && -n "$LXD_STORAGE_POOL" ]] || {
-            log_warn "No LXD network/storage selected. Run through orchestrate.sh."
+            log_warn "No LXD network/storage selected. Run through ${LAB_CLI_NAME:-./orchestrate.sh}."
             return 1
         }
         if [[ "$kind" == "server" ]]; then

@@ -51,12 +51,27 @@ PY
     assert_contains "$ver_out" "Canonical Lab Automation"
     assert_contains "$ver_out" "$INST_DIR"
 
-    # Global `lab-automation --help` and `lab-automation --prepare --help` render unified CLI commands.
+    # Global `lab-automation --help` and every subcommand's `--help` render unified CLI commands
+    # with zero references to individual ./orchestrate.sh, ./prep_host.sh, or ./scripts/*.sh paths.
     help_out="$(cd /tmp && "$BIN_DIR/lab-automation" --help)"
     for flag in "lab-automation --prepare" "lab-automation --preflight" "lab-automation --overview" \
         "lab-automation --progress" "lab-automation --cards" "lab-automation --remote" \
         "lab-automation --update" "lab-automation --uninstall" "lab-automation -h, --help"; do
         assert_contains "$help_out" "$flag"
+    done
+    for sub in "" "--prepare" "--preflight" "--overview" "--progress" "--cards" \
+        "--start" "--stop" "--reset-demos" "--cache" "--remote" "--update" "--uninstall" "--version"; do
+        if [[ -n "$sub" ]]; then
+            sub_help="$(cd /tmp && "$BIN_DIR/lab-automation" "$sub" --help)"
+        else
+            sub_help="$help_out"
+        fi
+        assert_contains "$sub_help" "lab-automation"
+        for leak in "./orchestrate.sh" "prep_host.sh" "./scripts/"; do
+            if [[ "$sub_help" == *"$leak"* ]]; then
+                fail "Subcommand 'lab-automation ${sub} --help' leaked script path '${leak}': ${sub_help}"
+            fi
+        done
     done
     prep_help="$(cd /tmp && "$BIN_DIR/lab-automation" --prepare --help)"
     assert_contains "$prep_help" "lab-automation --prepare"

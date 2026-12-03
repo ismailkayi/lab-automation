@@ -20,6 +20,8 @@ DIM='\033[2m'
 NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export LAB_CLI_NAME="${LAB_CLI_NAME:-./orchestrate.sh}"
+export LAB_CALLER_PWD="${LAB_CALLER_PWD:-$PWD}"
 LAB_OUTPUT_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR}/output}"
 SSH_KEY_PATH="$HOME/.ssh/id_rsa_lab"
 LXD_NETWORK_NAME=""
@@ -352,9 +354,22 @@ print_kv() {
     printf '  %-30s %b\n' "$key" "$value"
 }
 
-lab_display_path() {
+lab_resolve_caller_path() {
     local p="$1"
-    if [[ -n "${SCRIPT_DIR:-}" && "$p" == "${SCRIPT_DIR}/"* ]]; then
+    if [[ -z "$p" || "$p" == /* ]]; then
+        printf '%s' "$p"
+    elif [[ "$p" == "~" ]]; then
+        printf '%s' "$HOME"
+    elif [[ "$p" == "~/"* ]]; then
+        printf '%s/%s' "$HOME" "${p#\~/}"
+    else
+        printf '%s/%s' "${LAB_CALLER_PWD:-$PWD}" "$p"
+    fi
+}
+
+lab_display_path() {
+    local p="$1" caller_pwd="${LAB_CALLER_PWD:-$SCRIPT_DIR}"
+    if [[ "$caller_pwd" == "${SCRIPT_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$p" == "${SCRIPT_DIR}/"* ]]; then
         printf './%s' "${p#"${SCRIPT_DIR}/"}"
     else
         printf '%s' "${p/#"$HOME"/\~}"
@@ -1154,7 +1169,7 @@ detect_lxd_defaults() {
     local group_list=""
 
     if ! command -v lxc &> /dev/null; then
-        log_warn "LXD CLI (lxc) not found. Run ./prep_host.sh first."
+        log_warn "LXD CLI (lxc) not found. Run '${LAB_CLI_NAME} --prepare' first."
         exit 1
     fi
 
@@ -1176,7 +1191,7 @@ detect_lxd_defaults() {
             log_warn "LXD works with sudo, which indicates a user permission issue."
         fi
 
-        log_warn "If needed, run ./prep_host.sh to prepare host prerequisites."
+        log_warn "If needed, run '${LAB_CLI_NAME} --prepare' to prepare host prerequisites."
         exit 1
     fi
 
@@ -1219,7 +1234,7 @@ detect_lxd_defaults() {
             detected_network="labbr0"
             log_info "Using fallback LXD network: ${detected_network}"
         else
-            log_warn "Run ./prep_host.sh to create/prepare a usable LXD bridge network."
+            log_warn "Run '${LAB_CLI_NAME} --prepare' to create/prepare a usable LXD bridge network."
             exit 1
         fi
     fi
@@ -1232,7 +1247,7 @@ detect_lxd_defaults() {
 
     if [[ -z "$detected_pool" ]]; then
         log_warn "No LXD storage pool found (expected default or another pool)."
-        log_warn "Run ./prep_host.sh to initialize LXD storage."
+        log_warn "Run '${LAB_CLI_NAME} --prepare' to initialize LXD storage."
         exit 1
     fi
 
@@ -4051,7 +4066,7 @@ init_opentofu() {
     if ! init_output="$(tofu init -input=false 2>&1)"; then
         echo "$init_output"
         log_warn "OpenTofu initialization failed. Script cannot continue."
-        log_warn "Please fix the error above and rerun ./orchestrate.sh."
+        log_warn "Please fix the error above and rerun '${LAB_CLI_NAME}'."
         exit 1
     fi
 }
@@ -4712,7 +4727,7 @@ if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
         print_kv "Participant kits" "$(lab_display_path "$(tb_kits_dir)")"
         print_kv "Instructor summary" "$(lab_display_path "$TRAINING_INSTRUCTOR_SUMMARY")"
     else
-        log_warn "Could not update participant access cards. Run './orchestrate.sh --cards' to retry."
+        log_warn "Could not update participant access cards. Run '${LAB_CLI_NAME} --cards' to retry."
     fi
 fi
 
@@ -4776,6 +4791,12 @@ main() {
                 exit $?
                 ;;
             --version | -v)
+                shift
+                if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+                    echo "Usage: ${LAB_CLI_NAME} --version"
+                    echo "Prints the installed Canonical Lab Automation version and directory."
+                    exit 0
+                fi
                 print_lab_automation_version
                 exit 0
                 ;;
@@ -4785,10 +4806,22 @@ main() {
                 exit $?
                 ;;
             --overview)
+                shift
+                if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+                    echo "Usage: ${LAB_CLI_NAME} --overview"
+                    echo "Shows environment details, shared-service logins, DR pairs, and OVN uplink values."
+                    exit 0
+                fi
                 lab_overview
                 exit $?
                 ;;
             --progress)
+                shift
+                if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+                    echo "Usage: ${LAB_CLI_NAME} --progress"
+                    echo "Probes student labs in parallel and writes ./output/instructor/student-progress.csv."
+                    exit 0
+                fi
                 lab_student_progress
                 exit $?
                 ;;
@@ -4803,6 +4836,12 @@ main() {
                 exit $?
                 ;;
             --reset-demos)
+                shift
+                if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+                    echo "Usage: ${LAB_CLI_NAME} --reset-demos"
+                    echo "Resets installed MAAS, COS Lite, Landscape, and 2-Site DR demo environments in place."
+                    exit 0
+                fi
                 reset_all_demos
                 exit $?
                 ;;

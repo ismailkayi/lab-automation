@@ -44,8 +44,8 @@ Options:
   --bin-dir DIR             Directory for the 'lab-automation' CLI launcher (default: /usr/local/bin)
   --user-bin                Install launcher into ~/.local/bin without sudo
   --no-launcher             Skip installing/updating the global 'lab-automation' command
-  --prep                    Always run ./prep_host.sh after syncing files
-  --no-prep                 Skip ./prep_host.sh (reconciles 'tofu init' silently if already initialized)
+  --prep                    Always run host preparation (lab-automation --prepare) after syncing files
+  --no-prep                 Skip host preparation (reconciles 'tofu init' silently if already initialized)
   --force                   Overwrite modified tracked code files during update (never touches state/output)
   --uninstall               Remove the global 'lab-automation' launcher (preserves active lab state)
   -h, --help                Show this help message
@@ -393,6 +393,7 @@ install_cli_launcher() {
 # Global launcher for Canonical Lab Automation
 set -euo pipefail
 INSTALL_DIR=$(printf '%q' "$abs_install")
+export LAB_CALLER_PWD="\${LAB_CALLER_PWD:-\$PWD}"
 cd "\$INSTALL_DIR"
 export LAB_CLI_NAME="lab-automation"
 export PATH="/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\${PATH:-}"
@@ -432,8 +433,11 @@ EOF
 run_uninstall() {
     local target_bin="${BIN_DIR:-}" candidate=""
     local -a candidates=()
-    [[ -n "$target_bin" ]] && candidates+=("${target_bin}/lab-automation")
-    candidates+=("/usr/local/bin/lab-automation" "${HOME}/.local/bin/lab-automation")
+    if [[ -n "$target_bin" ]]; then
+        candidates=("${target_bin}/lab-automation")
+    else
+        candidates=("/usr/local/bin/lab-automation" "${HOME}/.local/bin/lab-automation")
+    fi
     local removed=0
     for candidate in "${candidates[@]}"; do
         [[ -f "$candidate" ]] || continue

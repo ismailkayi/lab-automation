@@ -241,7 +241,7 @@ EOF
    lxc list site-b: --project ${DR_PROJECT}         # dr-vm & dr-app now RUNNING on Site B
 
 3. Reset back to initial state after the demo (from the lab host):
-   ./orchestrate.sh --reset-demos
+   ${LAB_CLI_NAME:-./orchestrate.sh} --reset-demos
 EOF
     chmod 600 "$DR_DEMO_GUIDE"
 

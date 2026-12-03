@@ -300,7 +300,7 @@ maas_ensure_infrastructure() {
     fi
 
     if ! maas_lxc info "local:${MAAS_VM}" >/dev/null 2>&1; then
-        [[ -n "$LXD_STORAGE_POOL" ]] || { log_warn "No LXD storage pool selected. Run through orchestrate.sh."; return 1; }
+        [[ -n "$LXD_STORAGE_POOL" ]] || { log_warn "No LXD storage pool selected. Run through ${LAB_CLI_NAME:-./orchestrate.sh}."; return 1; }
         maas_check_kvm || return 1
         maas_check_memory || return 1
         log_info "Creating VM ${MAAS_VM} (${MAAS_VM_CPU} vCPU, ${MAAS_VM_MEMORY_GIB} GiB RAM, ${MAAS_VM_DISK_GIB} GiB disk)."
