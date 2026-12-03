@@ -328,7 +328,31 @@ initialize_tofu() {
     add_done "OpenTofu working directory initialized"
 }
 
+print_prep_usage() {
+    local cmd="${LAB_CLI_NAME:+$LAB_CLI_NAME --prepare}"
+    [[ -n "$cmd" ]] || cmd="./prep_host.sh"
+    cat <<EOF
+Usage:
+  ${cmd}
+
+Prepares this Ubuntu host for Canonical Lab Automation:
+  - Installs LXD, OpenTofu, Ansible (+ community.general), and OpenSSH client tools
+  - Initializes a default LXD storage pool and bridge network if missing
+  - Configures non-root 'lxd' group access and generates ~/.ssh/id_rsa_lab
+  - Initializes OpenTofu provider plugins
+EOF
+}
+
 main() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        print_prep_usage
+        return 0
+    fi
+    if (( $# > 0 )); then
+        log_warn "Unknown host-preparation argument: $1"
+        print_prep_usage
+        return 1
+    fi
     load_host_versions "${SCRIPT_DIR}/versions.env"
     detect_target_user
     ensure_sudo_session
@@ -340,7 +364,9 @@ main() {
     initialize_tofu
     print_summary
 
-    if [[ "$LXD_GROUP_REFRESH_REQUIRED" == true ]]; then
+    if command -v lab-automation >/dev/null 2>&1; then
+        log_success "Host preparation completed. You can now run 'lab-automation' (or 'lab-automation --help')."
+    elif [[ "$LXD_GROUP_REFRESH_REQUIRED" == true ]]; then
         log_warn "Host preparation is complete, but this shell has stale group membership."
         log_warn "Run 'newgrp lxd' or open a new login session, then run ./orchestrate.sh."
     else

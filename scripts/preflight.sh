@@ -101,12 +101,12 @@ run_preflight() {
                 shift
                 ;;
             -h | --help)
-                echo "Usage: ./orchestrate.sh --preflight [--skip-network]"
+                echo "Usage: ${LAB_CLI_NAME:-./orchestrate.sh} --preflight [--skip-network]"
                 return 0
                 ;;
             *)
                 log_warn "Unknown preflight option: $1"
-                echo "Usage: ./orchestrate.sh --preflight [--skip-network]"
+                echo "Usage: ${LAB_CLI_NAME:-./orchestrate.sh} --preflight [--skip-network]"
                 return 1
                 ;;
         esac
@@ -135,7 +135,7 @@ run_preflight() {
     if (( ${#missing_core[@]} == 0 )); then
         preflight_pass "Required CLI tools" "lxc, tofu, ansible-playbook, python3, curl, jq"
     else
-        preflight_fail "Required CLI tools" "Missing: ${missing_core[*]} (run ./prep_host.sh)"
+        preflight_fail "Required CLI tools" "Missing: ${missing_core[*]} (run '${LAB_CLI_NAME:-./orchestrate.sh} --prepare')"
     fi
 
     if [[ -s "${SSH_KEY_PATH:-$HOME/.ssh/id_rsa_lab}" && -s "${SSH_KEY_PATH:-$HOME/.ssh/id_rsa_lab}.pub" ]]; then
@@ -204,7 +204,7 @@ run_preflight() {
             fi
         fi
     else
-        preflight_fail "LXD daemon & defaults" "Cannot talk to LXD (run ./prep_host.sh or 'newgrp lxd')"
+        preflight_fail "LXD daemon & defaults" "Cannot talk to LXD (run '${LAB_CLI_NAME:-./orchestrate.sh} --prepare' or 'newgrp lxd')"
     fi
 
     ui_card_blank

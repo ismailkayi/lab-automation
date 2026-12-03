@@ -74,6 +74,7 @@ remote_pack_code_bundle() {
         playbooks
         scripts
     )
+    [[ -f "${SCRIPT_DIR}/install.sh" ]] && items+=(install.sh)
     COPYFILE_DISABLE=1 tar -czf - -C "$SCRIPT_DIR" "${items[@]}"
 }
 
@@ -512,7 +513,7 @@ run_remote_orchestrate() {
 
     if (( no_pull == 0 )); then
         case "${fwd_args[0]:-}" in
-            --preflight | --check | -h | --help) ;;
+            --prepare | --prep | --prepare-host | --preflight | --check | --version | -v | -h | --help) ;;
             *)
                 remote_pull_outputs "$target_dest" "$abs_remote_dir" "$local_output_dir" "${ssh_opts[@]}" || true
                 ;;

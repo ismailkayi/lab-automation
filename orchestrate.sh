@@ -4725,22 +4725,28 @@ fi
 }
 
 print_cli_usage() {
-    cat <<'EOF'
+    local cmd="${LAB_CLI_NAME:-./orchestrate.sh}"
+    cat <<EOF
 Usage:
-  ./orchestrate.sh                          Start the interactive lab deployment menu
-  ./orchestrate.sh --remote [user@]host[:port] [remote-opts] [args...]
-                                            Push to a remote Ubuntu server, run there & pull ./output/
-  ./orchestrate.sh --preflight              Run read-only host, firewall and allowlist checks
-  ./orchestrate.sh --preflight --skip-network
-                                            Run host/LXD/KVM checks without network probes
-  ./orchestrate.sh --progress               Show live student lab status & readiness table
-  ./orchestrate.sh --cards [--pro-tokens FILE] [--host-address HOST]
-                                            Generate/refresh participant cards & kits for training labs
-  ./orchestrate.sh --start <target>         Start <lab>, <prefix>, service, or 'all'
-  ./orchestrate.sh --stop <target>          Stop <lab>, <prefix>, service, or 'all'
-  ./orchestrate.sh --cache [enable|warm|warm-snaps|status|disable|purge]
-                                            Manage host APT cacher, image & snap cache
-  ./orchestrate.sh --reset-demos            Reset installed MAAS, COS, Landscape & DR demos
+  ${cmd}                          Start the interactive lab deployment menu
+  ${cmd} --prepare                Install/verify host tools, LXD defaults & SSH key
+  ${cmd} --preflight [--skip-network]
+                                  Run read-only host, KVM, firewall & allowlist checks
+  ${cmd} --overview               Show environment details, service logins & OVN values
+  ${cmd} --progress               Show live student lab status & readiness table
+  ${cmd} --cards [--pro-tokens FILE] [--host-address HOST]
+                                  Generate/refresh participant cards & zip kits
+  ${cmd} --start <target>         Start <lab>, <prefix>, service, or 'all'
+  ${cmd} --stop <target>          Stop <lab>, <prefix>, service, or 'all'
+  ${cmd} --reset-demos            Reset installed MAAS, COS, Landscape & DR demos
+  ${cmd} --cache [status|enable|warm|warm-snaps|disable|purge]
+                                  Manage host APT cacher, image & snap cache
+  ${cmd} --remote [user@]host[:port] [remote-opts] [args...]
+                                  Push to a remote Ubuntu server, run there & pull ./output/
+  ${cmd} --update [ref]           Update code in place (preserves all VMs, state & ./output/)
+  ${cmd} --uninstall              Remove global 'lab-automation' launcher (keeps lab state)
+  ${cmd} --version                Show installed version and path
+  ${cmd} -h, --help               Show this help message
 EOF
 }
 
@@ -4749,14 +4755,37 @@ main() {
 
     if (( $# > 0 )); then
         case "$1" in
+            --prepare | --prep | --prepare-host)
+                shift
+                "${SCRIPT_DIR}/prep_host.sh" "$@"
+                exit $?
+                ;;
             --remote)
                 shift
                 run_remote_orchestrate "$@"
                 exit $?
                 ;;
+            --update)
+                shift
+                run_self_update "$@"
+                exit $?
+                ;;
+            --uninstall)
+                shift
+                run_self_uninstall "$@"
+                exit $?
+                ;;
+            --version | -v)
+                print_lab_automation_version
+                exit 0
+                ;;
             --preflight | --check)
                 shift
                 run_preflight "$@"
+                exit $?
+                ;;
+            --overview)
+                lab_overview
                 exit $?
                 ;;
             --progress)
@@ -4800,8 +4829,8 @@ main() {
     fi
 
     if (( EUID == 0 )); then
-        log_warn "Do not run orchestrate.sh as root or with sudo."
-        log_warn "Run ./prep_host.sh as your regular user, refresh lxd group membership if prompted, then run ./orchestrate.sh."
+        log_warn "Do not run ${LAB_CLI_NAME:-orchestrate.sh} as root or with sudo."
+        log_warn "Run '${LAB_CLI_NAME:-./orchestrate.sh} --prepare' as your regular user, then run '${LAB_CLI_NAME:-./orchestrate.sh}'."
         exit 1
     fi
 
@@ -4855,6 +4884,7 @@ source "${SCRIPT_DIR}/scripts/power_management.sh"
 source "${SCRIPT_DIR}/scripts/pkg_cache.sh"
 source "${SCRIPT_DIR}/scripts/dr_demo.sh"
 source "${SCRIPT_DIR}/scripts/remote.sh"
+source "${SCRIPT_DIR}/scripts/self_update.sh"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"

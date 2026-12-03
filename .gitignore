@@ -19,5 +19,7 @@ crash.*.log
 # Generated lab handoff & instructor output files
 /output/
 /remote-outputs/
+/.lab-automation-version
+
 
 

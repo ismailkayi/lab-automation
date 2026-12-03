@@ -37,11 +37,11 @@ jobs:
           fi
 
       - name: Bash syntax check
-        run: bash -n orchestrate.sh prep_host.sh scripts/*.sh tests/test_*.sh
+        run: bash -n orchestrate.sh prep_host.sh install.sh scripts/*.sh tests/test_*.sh
 
       - name: ShellCheck
         run: |
-          shellcheck -x -S error orchestrate.sh prep_host.sh tests/test_*.sh
+          shellcheck -x -S error orchestrate.sh prep_host.sh install.sh tests/test_*.sh
           shellcheck -x -S warning scripts/*.sh
 
       - name: YAML syntax check (Ansible playbooks & workflows)

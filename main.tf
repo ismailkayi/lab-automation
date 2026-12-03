@@ -412,6 +412,10 @@ resource "lxd_instance" "microcloud_nodes" {
     memory = "${var.microcloud_node_memory_mb}MiB"
   }
 
+  lifecycle {
+    ignore_changes = [image]
+  }
+
   # Second Network Interface (MicroOVN external uplink)
   device {
     name = "eth1"
@@ -570,6 +574,10 @@ resource "lxd_instance" "k8s_control_plane_nodes" {
         - ${var.ssh_public_key}
     EOT
   }
+
+  lifecycle {
+    ignore_changes = [image]
+  }
 }
 
 resource "lxd_instance" "k8s_worker_nodes" {
@@ -590,6 +598,10 @@ resource "lxd_instance" "k8s_worker_nodes" {
       ssh_authorized_keys:
         - ${var.ssh_public_key}
     EOT
+  }
+
+  lifecycle {
+    ignore_changes = [image]
   }
 }
 
@@ -613,6 +625,10 @@ resource "lxd_instance" "k8s_juju_controller" {
         - ${var.ssh_public_key}
     EOT
   }
+
+  lifecycle {
+    ignore_changes = [image]
+  }
 }
 
 resource "lxd_instance" "k8s_juju_cp_nodes" {
@@ -634,6 +650,10 @@ resource "lxd_instance" "k8s_juju_cp_nodes" {
         - ${var.ssh_public_key}
     EOT
   }
+
+  lifecycle {
+    ignore_changes = [image]
+  }
 }
 
 resource "lxd_instance" "k8s_juju_worker_nodes" {
@@ -654,6 +674,10 @@ resource "lxd_instance" "k8s_juju_worker_nodes" {
       ssh_authorized_keys:
         - ${var.ssh_public_key}
     EOT
+  }
+
+  lifecycle {
+    ignore_changes = [image]
   }
 }
 

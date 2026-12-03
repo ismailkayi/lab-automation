@@ -81,10 +81,11 @@ The deployment has three layers:
 2. **OpenTofu** creates and tracks the infrastructure.
 3. **Ansible** installs and configures the selected product for full deployments.
 
-The main scripts are:
+The main entrypoints are:
 
-- `prep_host.sh`: prepares the host and validates prerequisites.
-- `orchestrate.sh`: creates, updates, rebuilds, or destroys labs.
+- `install.sh`: one-line bootstrap installer and non-destructive updater that installs the unified `lab-automation` CLI command.
+- `orchestrate.sh` (`lab-automation`): creates, updates, rebuilds, or destroys labs and exposes all operational flags (`--help`, `--prepare`, `--preflight`, `--overview`, `--progress`, `--cards`, `--start`/`--stop`, `--reset-demos`, `--cache`, `--remote`, `--update`, `--uninstall`, `--version`).
+- `prep_host.sh` (`lab-automation --prepare`): prepares the host and validates prerequisites.
 
 Some terms used in this guide:
 
@@ -175,9 +176,41 @@ The preparation script installs or configures missing requirements.
 
 ## Install and Prepare the Host
 
-### 1. Download the repository
+### Quick one-line install (recommended on partner/customer Ubuntu servers)
 
-The recommended method is Git:
+Run as your regular non-root `sudo` user (for example `ubuntu`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/main/install.sh | bash
+```
+
+`install.sh` clones (or downloads) the repository into `~/lab-automation`, runs
+`./prep_host.sh` automatically, and installs the global `lab-automation` CLI
+command into `/usr/local/bin/lab-automation` (including automatic `lxd` group
+session activation, so no manual `newgrp lxd` or re-login is needed):
+
+```bash
+lab-automation                 # open the interactive menu from any directory
+lab-automation --help          # list all CLI commands and options
+lab-automation --prepare       # install/verify host tools, LXD defaults & SSH key
+lab-automation --preflight     # run host & allowlist preflight checks
+lab-automation --overview      # show environment details, service logins & OVN values
+lab-automation --progress      # show live student lab status & readiness table
+lab-automation --version       # show installed version
+lab-automation --update        # non-destructive in-place update to latest release
+```
+
+To install a specific tag or the `staging` branch instead:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/staging/install.sh | bash -s -- --branch staging
+```
+
+### Manual step-by-step installation
+
+#### 1. Download the repository
+
+The recommended manual method is Git:
 
 ```bash
 git clone https://github.com/ismailkayi/lab-automation.git
@@ -1616,25 +1649,32 @@ The lab was previously created from a root-run orchestrator. Destroy and
 recreate the affected lab as the regular user so the correct SSH key is
 injected.
 
-### Update the repository
+### Update the repository in place (`--update`)
 
-Check the current branch:
-
-```bash
-git branch --show-current
-```
-
-Update it without rewriting history:
+To update to the latest version (or a specific release tag/branch) **without
+destroying or restarting any running VMs, OpenTofu workspaces, inventories,
+shared-service credentials, or `./output/` files**:
 
 ```bash
-git pull --ff-only
+lab-automation --update            # or: ./orchestrate.sh --update
+lab-automation --update v1.1.0     # pin/upgrade to a specific tag or branch
 ```
 
-After a provider update, initialize the locked versions:
+What `--update` guarantees:
 
-```bash
-tofu init
-```
+1. **Active-operation lock guard:** refuses to update while a `tofu` or
+   `ansible-playbook` run is active in the installation directory.
+2. **Automatic OpenTofu state backup:** saves a private (`0600`) timestamped
+   archive of `terraform.tfstate*` and `.terraform.lock.hcl` under
+   `~/.local/state/lab-automation/backups/` (keeping the 10 most recent).
+3. **Zero state/output clobbering:** updates code files only, leaving
+   `terraform.tfstate.d/`, `inventory_*.yaml`, `./output/`, and
+   `~/.local/state/lab-automation/` untouched.
+4. **VM image & package preservation:** `lxd_instance` resources ignore future
+   `UBUNTU_IMAGE` default changes (`lifecycle { ignore_changes = [image] }`), so
+   scaling out an existing lab after an upgrade never replaces existing VMs.
+5. **Silent provider reconciliation:** runs `tofu init -input=false` quietly if
+   providers are already initialized.
 
 ## Further Reading and Support
 
@@ -1664,6 +1704,7 @@ sharing logs.
 
 | Path | Purpose |
 | --- | --- |
+| `install.sh` | One-line bootstrap installer and non-destructive in-place updater (`lab-automation` global CLI) |
 | `prep_host.sh` | Host preparation and prerequisite validation |
 | `orchestrate.sh` | Interactive deployment and lifecycle management |
 | `versions.env` | Snap and charm channels, images and Git refs that the scripts install |
@@ -1689,6 +1730,7 @@ sharing logs.
 | `scripts/pkg_cache.sh` | Automatic background APT cacher (`Proxy-Auto-Detect` `DIRECT` fallback), LXD image warmup and snap blob cache (`--cache`) |
 | `scripts/dr_demo.sh` | Turnkey 2-Site MicroCloud DR demo (menu 2) and non-destructive Demo Reset (`menu 13 > 4` / `--reset-demos`) |
 | `scripts/remote.sh` | SSH Push & Remote Agent mode (`--remote [user@]host[:port]`) with auto-prep, `tmux` protection, and local `./remote-outputs/` sync |
+| `scripts/self_update.sh` | Version reporting (`--version`) and safe temporary-copy self-updater (`--update [ref]`) |
 | `CHANGELOG.md` | Release history and versioned feature summary |
 | `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
@@ -1700,11 +1742,12 @@ sharing logs.
 
 ## Next Steps
 
-For a safe first run:
+For a safe first run on an Ubuntu Server:
 
 ```bash
-./prep_host.sh
-./orchestrate.sh
+curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/main/install.sh | bash
+lab-automation --preflight
+lab-automation
 ```
 
 Choose a training scenario, accept a conservative or balanced sizing profile,
