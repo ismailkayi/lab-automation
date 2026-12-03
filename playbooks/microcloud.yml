@@ -49,14 +49,24 @@
       changed_when: true
 
     - name: Check if node is already an active MicroCloud/LXD cluster member
-      command: lxc cluster list --format csv -c n
+      command: lxc cluster list --format json
       register: node_cluster_check
       changed_when: false
       failed_when: false
 
     - name: Set node_already_clustered fact
       set_fact:
-        node_already_clustered: "{{ node_cluster_check.rc == 0 and (inventory_hostname in node_cluster_check.stdout_lines) }}"
+        node_already_clustered: >-
+          {{
+            node_cluster_check.rc == 0
+            and (
+              inventory_hostname in (
+                (node_cluster_check.stdout | default('[]', true) | from_json)
+                | map(attribute='server_name')
+                | list
+              )
+            )
+          }}
 
     - name: Warn about installed snaps that track another channel
       # Existing labs are not switched automatically: moving a running cluster
@@ -330,14 +340,27 @@
       when: joiner_preseed_jobs is defined and ((joiner_preseed_jobs.results | default([])) | selectattr('ansible_job_id', 'defined') | list | length) > 0
 
     - name: Read existing LXD cluster members (scale-out check)
-      command: lxc cluster list --format csv -c n
+      command: lxc cluster list --format json
       register: existing_lxd_members
       changed_when: false
       when: cluster_initialized
 
     - name: Determine new MicroCloud members to add
       set_fact:
-        missing_microcloud_members: "{{ (groups['microcloud'] | reject('in', existing_lxd_members.stdout_lines | default([])) | list) if cluster_initialized else [] }}"
+        missing_microcloud_members: >-
+          {{
+            (
+              groups['microcloud']
+              | reject(
+                  'in',
+                  (existing_lxd_members.stdout | default('[]', true) | from_json)
+                  | map(attribute='server_name')
+                  | list
+                )
+              | list
+            )
+            if cluster_initialized else []
+          }}
 
     - name: Write MicroCloud scale-out preseed file to /tmp
       # Official MicroCloud 3 LTS non-interactive member-add preseed:
@@ -411,10 +434,21 @@
         - ((scaleout_joiner_jobs.results | default([])) | selectattr('ansible_job_id', 'defined') | list | length) > 0
 
     - name: Verify all expected MicroCloud members are joined
-      command: lxc cluster list --format csv -c n
+      command: lxc cluster list --format json
       register: final_lxd_members
       changed_when: false
-      failed_when: (groups['microcloud'] | reject('in', final_lxd_members.stdout_lines) | list | length) > 0
+      failed_when: >-
+        (
+          groups['microcloud']
+          | reject(
+              'in',
+              (final_lxd_members.stdout | default('[]', true) | from_json)
+              | map(attribute='server_name')
+              | list
+            )
+          | list
+          | length
+        ) > 0
 
     - name: Read OVN UPLINK network state in LXD
       command: lxc network show {{ microcloud_uplink_network_name }}

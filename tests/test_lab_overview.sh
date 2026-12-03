@@ -87,14 +87,14 @@ cat > "$TMP/nodes.json" <<'EOF'
      "enp6s0": {"addresses": [{"family": "inet", "scope": "global", "address": "172.30.1.2"}]},
      "enp5s0": {"addresses": [{"family": "inet", "scope": "global", "address": "10.0.0.2"}]}
    }}},
-  {"name": "group2-training-microcloud-node-1", "status": "RUNNING",
+  {"name": "group2-training-microcloud-node-1", "status": "Running",
    "state": {"network": {
      "eth0": {"addresses": [
        {"family": "inet6", "scope": "global", "address": "2001:db8::3"},
        {"family": "inet", "scope": "global", "address": "10.0.0.3"}
      ]}
    }}},
-  {"name": "snap-k8s-snap-cp-1", "status": "RUNNING",
+  {"name": "snap-k8s-snap-cp-1", "status": "Running",
    "state": {"network": {"enp5s0": {"addresses": [
      {"family": "inet", "scope": "global", "address": "10.0.0.4"}
    ]}}}},

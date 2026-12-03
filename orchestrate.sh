@@ -2443,12 +2443,15 @@ sys.exit(0 if d.returncode == 0 else 1)
 detach_ubuntu_pro_from_workspace() {
     local env_name="$1"
     local lxd_prefix="${env_name//_/-}-"
-    local inst="" status="" result=""
+    local line="" inst="" status="" result=""
+    local -a vm_lines=()
 
     command -v lxc >/dev/null 2>&1 || return 0
-    while IFS=, read -r inst status; do
+    mapfile -t vm_lines < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    for line in "${vm_lines[@]}"; do
+        IFS=, read -r inst status <<< "$line"
         [[ -n "$inst" && "$status" == "RUNNING" ]] || continue
-        result="$(lxc exec "local:${inst}" -- python3 -c "$LAB_PRO_DETACH_PY" 2>/dev/null | cat)" || true
+        result="$(lxc exec "local:${inst}" -- python3 -c "$LAB_PRO_DETACH_PY" </dev/null 2>/dev/null | cat)" || true
         case "$result" in
             detached)
                 log_info "Ubuntu Pro detached from ${inst}."
@@ -2462,7 +2465,7 @@ detach_ubuntu_pro_from_workspace() {
                 log_warn "Timed out detaching Ubuntu Pro on ${inst}; if it was attached, check https://ubuntu.com/pro/dashboard."
                 ;;
         esac
-    done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    done
 }
 
 destroy_environment() {
@@ -3427,10 +3430,12 @@ deploy_lab() {
     local -a tofu_apply_args=()
 
     log_info "Setting up OpenTofu workspace: ${workspace_name}..."
-    tofu workspace select "$workspace_name" 2>/dev/null || tofu workspace new "$workspace_name"
+    if ! tofu workspace select "$workspace_name" 2>/dev/null; then
+        tofu workspace new "$workspace_name" || return $?
+    fi
 
     if [[ "$scenario" == "microcloud" ]]; then
-        reconcile_microcloud_orphans_with_state "$workspace_name"
+        reconcile_microcloud_orphans_with_state "$workspace_name" || return $?
     fi
 
     if [[ "$scenario" == "microcloud" && "$DEPLOYMENT_MODE" == "training" ]]; then
@@ -3438,22 +3443,22 @@ deploy_lab() {
     fi
 
     if [[ "$scenario" == "microcloud" ]]; then
-        microcloud_uplink_network_name="$(resolve_microcloud_uplink_network_name "$workspace_name")"
-        microcloud_ovn_underlay_network_name="$(resolve_microcloud_plane_network_name "$workspace_name" "ovn")"
-        microcloud_ceph_network_name="$(resolve_microcloud_plane_network_name "$workspace_name" "ceph")"
+        microcloud_uplink_network_name="$(resolve_microcloud_uplink_network_name "$workspace_name")" || return $?
+        microcloud_ovn_underlay_network_name="$(resolve_microcloud_plane_network_name "$workspace_name" "ovn")" || return $?
+        microcloud_ceph_network_name="$(resolve_microcloud_plane_network_name "$workspace_name" "ceph")" || return $?
 
         if ! microcloud_uplink_cidr="$(resolve_microcloud_uplink_cidr "$workspace_name" \
             "$microcloud_ovn_underlay_cidr" "$microcloud_ceph_general_cidr")"; then
-            exit 1
+            return 1
         fi
-        ensure_owned_microcloud_network "$microcloud_uplink_network_name" "$workspace_name" "ovn-uplink" "$microcloud_uplink_cidr"
+        ensure_owned_microcloud_network "$microcloud_uplink_network_name" "$workspace_name" "ovn-uplink" "$microcloud_uplink_cidr" || return $?
         if [[ "$MICROCLOUD_NETWORK_MODE" == "fully-segregated-4nic" ]]; then
             ensure_owned_microcloud_network \
                 "$microcloud_ovn_underlay_network_name" "$workspace_name" \
-                "ovn-underlay" "$microcloud_ovn_underlay_cidr"
+                "ovn-underlay" "$microcloud_ovn_underlay_cidr" || return $?
             ensure_owned_microcloud_network \
                 "$microcloud_ceph_network_name" "$workspace_name" \
-                "ceph-general" "$microcloud_ceph_general_cidr"
+                "ceph-general" "$microcloud_ceph_general_cidr" || return $?
         fi
     fi
 
@@ -3514,19 +3519,19 @@ deploy_lab() {
         log_info "K8s Juju sizing: cp=${K8S_JUJU_CP_CPU}vCPU/${K8S_JUJU_CP_MEMORY_GIB}GB, worker=${K8S_JUJU_WORKER_CPU}vCPU/${K8S_JUJU_WORKER_MEMORY_GIB}GB"
     fi
 
-    tofu apply "${tofu_apply_args[@]}"
+    tofu apply "${tofu_apply_args[@]}" || return $?
 
     if [[ "$scenario" == "microcloud" ]]; then
         MICROCLOUD_OVN_UNDERLAY_CIDR="$microcloud_ovn_underlay_cidr"
         MICROCLOUD_CEPH_GENERAL_CIDR="$microcloud_ceph_general_cidr"
         MICROCLOUD_UPLINK_CIDR="$microcloud_uplink_cidr"
-        verify_microcloud_network_planes "$workspace_name" "$MICROCLOUD_NODE_COUNT"
+        verify_microcloud_network_planes "$workspace_name" "$MICROCLOUD_NODE_COUNT" || return $?
     fi
 
     if [[ "$scenario" == "k8s-snap" ]]; then
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping Canonical K8s installation and cluster bootstrap (training mode)..."
-            verify_training_environment "$workspace_name" "$scenario"
+            verify_training_environment "$workspace_name" "$scenario" || return $?
             pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "Canonical K8s Snap Training Lab Deployed Successfully!"
             print_k8s_training_summary "$workspace_name" "$scenario"
@@ -3534,7 +3539,7 @@ deploy_lab() {
             pkg_cache_configure_workspace_vms "$workspace_name"
             pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for K8s..."
-            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_snap.yml
+            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_snap.yml || return $?
             log_success "K8s Lab Deployed Successfully!"
             print_k8s_summary "$workspace_name"
         fi
@@ -3543,7 +3548,7 @@ deploy_lab() {
     elif [[ "$scenario" == "microcloud" ]]; then
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping MicroCloud package installation and cluster bootstrap (training mode)..."
-            verify_training_environment "$workspace_name" "$scenario"
+            verify_training_environment "$workspace_name" "$scenario" || return $?
             pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "MicroCloud Training Lab Deployed Successfully!"
             print_microcloud_infra_summary "$workspace_name"
@@ -3551,7 +3556,7 @@ deploy_lab() {
             pkg_cache_configure_workspace_vms "$workspace_name"
             pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for MicroCloud..."
-            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/microcloud.yml
+            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/microcloud.yml || return $?
             log_success "MicroCloud Lab Deployed Successfully!"
             print_microcloud_summary "$workspace_name"
         fi
@@ -3560,7 +3565,7 @@ deploy_lab() {
     elif [[ "$scenario" == "k8s-juju" ]]; then
         if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
             log_info "Skipping Juju and Canonical K8s installation/bootstrap (training mode)..."
-            verify_training_environment "$workspace_name" "$scenario"
+            verify_training_environment "$workspace_name" "$scenario" || return $?
             pkg_cache_configure_workspace_vms "$workspace_name"
             log_success "Canonical K8s Juju Training Lab Deployed Successfully!"
             print_k8s_training_summary "$workspace_name" "$scenario"
@@ -3568,7 +3573,7 @@ deploy_lab() {
             pkg_cache_configure_workspace_vms "$workspace_name"
             pkg_cache_stage_snaps_to_lab "$workspace_name" "$scenario"
             log_info "Running Ansible Orchestration for K8s (Juju)..."
-            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_juju.yml
+            ansible-playbook -i "$inventory_file" "${VERSION_EXTRA_VARS[@]}" playbooks/k8s_juju.yml || return $?
             log_success "K8s Juju Lab Deployed Successfully!"
             print_k8s_juju_summary "$workspace_name"
         fi

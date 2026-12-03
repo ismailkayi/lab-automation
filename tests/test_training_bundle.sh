@@ -14,6 +14,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }
 assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in '$1'"; }
 lxc() { fail "Unexpected real LXD call: $*"; }
+CM_STATE_DIR="$TMP/isolated-cm"
+CM_SETTINGS="$CM_STATE_DIR/settings.env"
 
 # 1. Cluster Manager non-interactive settings (create, grow, never shrink) and --storage + RAM skip.
 (
@@ -408,6 +410,32 @@ EOF
     assert_not_contains "$after_card" "MicroCloud Training Lab"
     assert_contains "$after_card" "Canonical Kubernetes — Snap Training Lab"
     assert_contains "$after_card" "Canonical Kubernetes — Juju Training Lab"
+
+    # 8e. Demo-profile Cluster Manager is refused by Menu 8 prerequisites and omitted from student cards.
+    mkdir -p "$TMP/cm-demo-state"
+    CM_STATE_DIR="$TMP/cm-demo-state"
+    CM_SETTINGS="$CM_STATE_DIR/settings.env"
+    cat > "$CM_SETTINGS" <<'EOF'
+PROFILE=demo
+SUBNET_PREFIX=172.31.40
+PARTICIPANT_PREFIX=demo
+PARTICIPANT_COUNT=0
+INSTRUCTOR_PASSWORD=InstDemoPw
+KEYCLOAK_ADMIN_PASSWORD=KcDemoPw
+EOF
+    TB_USE_CM=1 TB_USE_LANDSCAPE=0 TB_USE_COS=0 TB_USE_MAAS=0 TB_PREFIX=student
+    if out="$(tb_check_prerequisites 2>&1)"; then
+        fail "Demo Cluster Manager must be rejected by Menu 8 prerequisites"
+    fi
+    assert_contains "$out" "Cluster Manager is currently installed with the 'demo' profile"
+
+    lab_overview_list_labs() {
+        printf 'student01 student01_training-microcloud microcloud training\n'
+    }
+    lab_overview_nodes() { printf 'node-1|Running|10.10.0.5\n'; }
+    get_microcloud_uplink_cidr() { echo "172.30.1.0/24"; }
+    tb_write_access_cards
+    assert_not_contains "$(cat "$TRAINING_CARDS_DIR/student01.txt")" "[Cluster Manager]"
 )
 
 # 9. Menu 8 wiring in orchestrate.sh.

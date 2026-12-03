@@ -114,13 +114,13 @@ power_instance_action() {
             return 0
         fi
         log_info "Starting ${inst}..."
-        lxc start "local:${inst}"
+        lxc start "local:${inst}" </dev/null
     else
         if [[ "$current_state" == "STOPPED" ]]; then
             return 0
         fi
         log_info "Stopping ${inst}..."
-        lxc stop --timeout 60 "local:${inst}" 2>/dev/null || lxc stop --force "local:${inst}"
+        lxc stop --timeout 60 "local:${inst}" </dev/null 2>/dev/null || lxc stop --force "local:${inst}" </dev/null
     fi
 }
 

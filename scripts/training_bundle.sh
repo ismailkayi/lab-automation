@@ -27,7 +27,7 @@ tb_ask_yes_no() {
 tb_collect_inputs() {
     local reply="" default_maas=2 default_prefix="student" existing_cm_prefix=""
 
-    if [[ -f "${CM_SETTINGS:-}" ]]; then
+    if [[ -f "${CM_SETTINGS:-}" && "$(cm_saved_profile 2>/dev/null || true)" == "training" ]]; then
         existing_cm_prefix="$(
             # shellcheck source=/dev/null
             source "$CM_SETTINGS"
@@ -247,6 +247,11 @@ tb_append_unique_cidr() {
 tb_check_prerequisites() {
     local saved="" cm_prefix=""
     if (( TB_USE_CM )) && [[ -f "${CM_SETTINGS:-}" ]]; then
+        saved="$(cm_saved_profile 2>/dev/null || true)"
+        if [[ "$saved" == "demo" ]]; then
+            log_warn "Cluster Manager is currently installed with the 'demo' profile; destroy it from menu 13 first."
+            return 1
+        fi
         cm_prefix="$(
             # shellcheck source=/dev/null
             source "$CM_SETTINGS"
@@ -415,7 +420,7 @@ tb_write_access_cards() {
 
     host_addr="$(tb_detect_host_address)"
 
-    if [[ -f "${CM_STATE_DIR}/settings.env" ]]; then
+    if [[ -f "${CM_STATE_DIR}/settings.env" && "$(cm_saved_profile "${CM_STATE_DIR}/settings.env" 2>/dev/null || true)" == "training" ]]; then
         read -r cm_subnet cm_url kc_url cm_inst_pw cm_kc_pw < <(
             # shellcheck source=/dev/null
             source "${CM_STATE_DIR}/settings.env"

@@ -107,7 +107,9 @@ lab_overview_cluster_manager() {
         [[ "${LAB_OVERVIEW_COLLECT_UNINSTALLED:-0}" == "1" ]] && LAB_OVERVIEW_INSTALLED_SVCS+=("Cluster Manager")
         accounts="$(( $(wc -l < "$csv") - 1 ))"
         profile_lbl="$( (( accounts == 0 )) && echo "demo" || echo "training" )"
-        IFS=, read -r _ _ cm_url kc_url < <(sed -n 2p "$csv")
+        if (( accounts > 0 )); then
+            IFS=, read -r _ _ cm_url kc_url < <(sed -n 2p "$csv") || true
+        fi
         ui_card_open "Cluster Manager" "${profile_lbl} · ${vm_state:-missing}"
         (
             # shellcheck source=/dev/null
@@ -467,7 +469,7 @@ lab_overview() {
 
 # Runs a Python probe inside a running lab VM; piped through cat to avoid snap lxc SIGPIPE.
 lab_progress_exec() {
-    lxc exec "local:$1" -- python3 -c "$2" 2>/dev/null | cat
+    lxc exec "local:$1" -- python3 -c "$2" </dev/null 2>/dev/null | cat
 }
 
 LAB_PROGRESS_PRO_PY='
@@ -597,7 +599,7 @@ lab_probe_single_student() {
         IFS='|' read -r short_node status _ <<< "$node_line"
         [[ -n "$short_node" ]] || continue
         total_vms=$((total_vms + 1))
-        if [[ "$status" == "RUNNING" ]]; then
+        if [[ "${status^^}" == "RUNNING" ]]; then
             running_vms=$((running_vms + 1))
             if [[ -z "$probe_target" ]]; then
                 probe_target="${lxd_prefix}${short_node}"
@@ -627,7 +629,7 @@ lab_probe_single_student() {
 
     for node_line in "${nodes[@]}"; do
         IFS='|' read -r short_node status _ <<< "$node_line"
-        [[ "$status" == "RUNNING" ]] || continue
+        [[ "${status^^}" == "RUNNING" ]] || continue
         pro_res="$(lab_progress_exec "${lxd_prefix}${short_node}" "$LAB_PROGRESS_PRO_PY" || true)"
         case "$pro_res" in
             attached)

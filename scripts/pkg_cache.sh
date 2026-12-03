@@ -194,29 +194,34 @@ GUEST_EOF
 
 pkg_cache_remove_from_guest() {
     local inst="$1"
-    lxc exec "local:${inst}" -- rm -f /etc/apt/apt.conf.d/01lab-cache /usr/local/bin/lab-apt-proxy-detect >/dev/null 2>&1 | cat || true
+    lxc exec "local:${inst}" -- rm -f /etc/apt/apt.conf.d/01lab-cache /usr/local/bin/lab-apt-proxy-detect </dev/null >/dev/null 2>&1 | cat || true
 }
 
 pkg_cache_configure_workspace_vms() {
     local ws_name="$1"
-    local cache_ip="" lxd_prefix="${ws_name//_/-}-" inst="" state=""
+    local cache_ip="" lxd_prefix="${ws_name//_/-}-" line="" inst="" state=""
+    local -a vm_lines=()
     cache_ip="$(pkg_cache_saved_ip 2>/dev/null || true)"
     [[ -n "$cache_ip" ]] || return 0
-    while IFS=, read -r inst state; do
+    mapfile -t vm_lines < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    for line in "${vm_lines[@]}"; do
+        IFS=, read -r inst state <<< "$line"
         [[ -n "$inst" && "$state" == "RUNNING" ]] || continue
         pkg_cache_configure_guest "$inst" "$cache_ip"
-    done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    done
 }
 
 pkg_cache_apply_to_existing_lab_vms() {
     local cache_ip="${1:-}" entry="" ws=""
+    local -a lab_entries=()
     [[ -n "$cache_ip" ]] || cache_ip="$(pkg_cache_saved_ip 2>/dev/null || true)"
     [[ -n "$cache_ip" ]] || return 0
-    while IFS= read -r entry; do
+    mapfile -t lab_entries < <(lab_overview_list_labs 2>/dev/null || true)
+    for entry in "${lab_entries[@]}"; do
         [[ -n "$entry" ]] || continue
         read -r _ ws _ _ <<< "$entry"
         [[ -n "$ws" ]] && pkg_cache_configure_workspace_vms "$ws"
-    done < <(lab_overview_list_labs 2>/dev/null || true)
+    done
 }
 
 # Downloads a single snap + assertion into PKG_CACHE_SNAP_DIR/<slug>/ so full deployments reuse it offline.
@@ -249,6 +254,7 @@ pkg_cache_warm_scenario_snaps() {
 
     pkg_cache_download_one_snap "snapd" "${PKG_CACHE_SNAPD_CHANNEL:?}" || true
     pkg_cache_download_one_snap "core24" "${PKG_CACHE_CORE24_CHANNEL:?}" || true
+    pkg_cache_download_one_snap "core26" "${PKG_CACHE_CORE26_CHANNEL:?}" || true
     case "$scenario_name" in
         microcloud)
             pkg_cache_download_one_snap "lxd" "${LXD_CHANNEL:?}" || true
@@ -294,6 +300,7 @@ pkg_cache_warm_snaps() {
 
     pkg_cache_download_one_snap "snapd" "${PKG_CACHE_SNAPD_CHANNEL:?}" || failures=$((failures + 1))
     pkg_cache_download_one_snap "core24" "${PKG_CACHE_CORE24_CHANNEL:?}" || failures=$((failures + 1))
+    pkg_cache_download_one_snap "core26" "${PKG_CACHE_CORE26_CHANNEL:?}" || failures=$((failures + 1))
     pkg_cache_download_one_snap "lxd" "${LXD_CHANNEL:?}" || failures=$((failures + 1))
     pkg_cache_download_one_snap "microceph" "${MICROCEPH_CHANNEL:?}" || failures=$((failures + 1))
     pkg_cache_download_one_snap "microovn" "${MICROOVN_CHANNEL:?}" || failures=$((failures + 1))
@@ -313,21 +320,26 @@ pkg_cache_install_snap_on_vm() {
     local vm="$1" name="$2" channel="$3" classic_flag="${4:-}"
     local slug="${name}_${channel//[^A-Za-z0-9._-]/_}"
     local dir="${PKG_CACHE_SNAP_DIR}/${slug}"
-    local snap_file="" assert_file=""
+    local snap_file="" assert_file="" _try=0
 
     snap_file="$(compgen -G "${dir}/${name}_*.snap" | head -n 1 || true)"
     assert_file="$(compgen -G "${dir}/${name}_*.assert" | head -n 1 || true)"
     [[ -f "$snap_file" && -f "$assert_file" ]] || return 0
 
+    for _try in {1..12}; do
+        lxc exec "local:${vm}" -- true </dev/null >/dev/null 2>&1 && break
+        sleep 2
+    done
+
     # Skip if already installed inside the VM.
-    if lxc exec "local:${vm}" -- snap list "$name" >/dev/null 2>&1; then
+    if lxc exec "local:${vm}" -- snap list "$name" </dev/null >/dev/null 2>&1; then
         return 0
     fi
 
     log_info "Installing ${name} (${channel}) on ${vm} from host snap cache..."
-    lxc exec "local:${vm}" -- install -d -m 0700 /var/cache/lab-snaps >/dev/null 2>&1 || return 0
-    if lxc file push "$assert_file" "local:${vm}/var/cache/lab-snaps/${name}.assert" >/dev/null 2>&1 &&
-       lxc file push "$snap_file" "local:${vm}/var/cache/lab-snaps/${name}.snap" >/dev/null 2>&1; then
+    lxc exec "local:${vm}" -- install -d -m 0700 /var/cache/lab-snaps </dev/null >/dev/null 2>&1 || return 0
+    if lxc file push "$assert_file" "local:${vm}/var/cache/lab-snaps/${name}.assert" </dev/null >/dev/null 2>&1 &&
+       lxc file push "$snap_file" "local:${vm}/var/cache/lab-snaps/${name}.snap" </dev/null >/dev/null 2>&1; then
         lxc exec "local:${vm}" -- bash -c "
 set -euo pipefail
 snap wait system seed.loaded
@@ -335,25 +347,29 @@ snap ack /var/cache/lab-snaps/${name}.assert
 snap install /var/cache/lab-snaps/${name}.snap ${classic_flag}
 snap switch --channel='${channel}' '${name}' >/dev/null 2>&1 || true
 rm -f /var/cache/lab-snaps/${name}.assert /var/cache/lab-snaps/${name}.snap
-" >/dev/null 2>&1 | cat || log_warn "Local cache install of ${name} on ${vm} failed; Ansible will install from Snap Store."
+" </dev/null >/dev/null 2>&1 | cat || log_warn "Local cache install of ${name} on ${vm} failed; Ansible will install from Snap Store."
     fi
-    lxc exec "local:${vm}" -- rm -rf /var/cache/lab-snaps >/dev/null 2>&1 || true
+    lxc exec "local:${vm}" -- rm -rf /var/cache/lab-snaps </dev/null >/dev/null 2>&1 || true
 }
 
 # Stages cached snaps into Full-mode lab VMs before Ansible runs; no-op in Training mode or when cache is empty.
 pkg_cache_stage_snaps_to_lab() {
     local ws_name="$1" scenario_name="$2"
-    local lxd_prefix="${ws_name//_/-}-" vm="" state=""
+    local lxd_prefix="${ws_name//_/-}-" line="" vm="" state=""
+    local -a vm_lines=()
 
     [[ -d "$PKG_CACHE_SNAP_DIR" ]] || return 0
     compgen -G "${PKG_CACHE_SNAP_DIR}/*/*.snap" >/dev/null || return 0
 
-    while IFS=, read -r vm state; do
+    mapfile -t vm_lines < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    for line in "${vm_lines[@]}"; do
+        IFS=, read -r vm state <<< "$line"
         [[ -n "$vm" && "$state" == "RUNNING" ]] || continue
         case "$scenario_name" in
             microcloud)
                 pkg_cache_install_snap_on_vm "$vm" "snapd" "$PKG_CACHE_SNAPD_CHANNEL"
                 pkg_cache_install_snap_on_vm "$vm" "core24" "$PKG_CACHE_CORE24_CHANNEL"
+                pkg_cache_install_snap_on_vm "$vm" "core26" "$PKG_CACHE_CORE26_CHANNEL"
                 pkg_cache_install_snap_on_vm "$vm" "lxd" "$LXD_CHANNEL"
                 pkg_cache_install_snap_on_vm "$vm" "microceph" "$MICROCEPH_CHANNEL"
                 pkg_cache_install_snap_on_vm "$vm" "microovn" "$MICROOVN_CHANNEL"
@@ -372,7 +388,7 @@ pkg_cache_stage_snaps_to_lab() {
                 fi
                 ;;
         esac
-    done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+    done
 }
 
 pkg_cache_status() {
@@ -402,22 +418,26 @@ pkg_cache_status() {
 }
 
 pkg_cache_destroy() {
-    local entry="" ws="" lxd_prefix="" inst="" state="" purge_snaps="${1:-0}"
+    local entry="" ws="" lxd_prefix="" line="" inst="" state="" purge_snaps="${1:-0}"
+    local -a lab_entries=() vm_lines=()
     if pkg_cache_lxc info "local:${PKG_CACHE_CONTAINER}" >/dev/null 2>&1; then
         pkg_cache_owned || return 1
         pkg_cache_lxc delete --force "local:${PKG_CACHE_CONTAINER}" || return 1
     fi
     rm -f -- "$PKG_CACHE_SETTINGS"
 
-    while IFS= read -r entry; do
+    mapfile -t lab_entries < <(lab_overview_list_labs 2>/dev/null || true)
+    for entry in "${lab_entries[@]}"; do
         [[ -n "$entry" ]] || continue
         read -r _ ws _ _ <<< "$entry"
         [[ -n "$ws" ]] || continue
         lxd_prefix="${ws//_/-}-"
-        while IFS=, read -r inst state; do
+        mapfile -t vm_lines < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
+        for line in "${vm_lines[@]}"; do
+            IFS=, read -r inst state <<< "$line"
             [[ -n "$inst" && "$state" == "RUNNING" ]] && pkg_cache_remove_from_guest "$inst"
-        done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
-    done < <(lab_overview_list_labs 2>/dev/null || true)
+        done
+    done
 
     if [[ "$purge_snaps" == "1" && -n "$PKG_CACHE_SNAP_DIR" && "$PKG_CACHE_SNAP_DIR" == *"/lab-automation/"* ]]; then
         rm -rf -- "$PKG_CACHE_SNAP_DIR"

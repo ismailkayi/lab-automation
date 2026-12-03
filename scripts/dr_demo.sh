@@ -14,8 +14,21 @@ DR_PROJECT="dr-demo"
 dr_demo_exec() {
     local node="$1"
     shift
-    lxc exec "local:${node}" -- "$@" 2>&1 | cat
+    lxc exec "local:${node}" -- "$@" </dev/null 2>&1 | cat
     return "${PIPESTATUS[0]}"
+}
+
+# Runs a guest command quietly, surfacing its captured output on failure instead of swallowing stderr.
+dr_demo_run() {
+    local node="$1" out="" rc=0
+    shift
+    out="$(dr_demo_exec "$node" "$@")" || rc=$?
+    if (( rc != 0 )); then
+        log_warn "DR command failed on ${node} (rc=${rc}): $*"
+        [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+        return "$rc"
+    fi
+    return 0
 }
 
 dr_demo_installed() {
@@ -29,7 +42,7 @@ dr_demo_ensure_site_running() {
         [[ -n "$inst" ]] || continue
         if [[ "$state" != "RUNNING" ]]; then
             log_info "Starting ${inst}..."
-            lxc start "local:${inst}" || return 1
+            lxc start "local:${inst}" </dev/null || return 1
         fi
     done < <(lxc list "local:^${lxd_prefix}" -c ns -f csv 2>/dev/null || true)
 
@@ -57,108 +70,116 @@ dr_demo_configure_replication() {
     dr_demo_ensure_site_running "$DR_SITE_B_WS" || return 1
 
     # 1. Mutual CLI remotes (site-b on Site A, site-a on Site B)
+    # Note: LXD 6.x trust tokens embed the server certificate fingerprint, so --accept-certificate must not be passed.
     if ! dr_demo_exec "$node_a" bash -c "lxc remote list --format csv | cut -d, -f1 | grep -qx site-b" >/dev/null 2>&1; then
         log_info "Adding remote 'site-b' on ${node_a}..."
         tok="$(dr_demo_exec "$node_b" lxc config trust add --name "dr-${DR_SITE_A_PREFIX}-$(date +%s)" | awk 'NF {last=$0} END {print last}')" || return 1
-        dr_demo_exec "$node_a" lxc remote add site-b "$tok" --accept-certificate >/dev/null || return 1
+        dr_demo_run "$node_a" lxc remote add site-b "$tok" || return 1
     fi
     if ! dr_demo_exec "$node_b" bash -c "lxc remote list --format csv | cut -d, -f1 | grep -qx site-a" >/dev/null 2>&1; then
         log_info "Adding remote 'site-a' on ${node_b}..."
         tok="$(dr_demo_exec "$node_a" lxc config trust add --name "dr-${DR_SITE_B_PREFIX}-$(date +%s)" | awk 'NF {last=$0} END {print last}')" || return 1
-        dr_demo_exec "$node_b" lxc remote add site-a "$tok" --accept-certificate >/dev/null || return 1
+        dr_demo_run "$node_b" lxc remote add site-a "$tok" || return 1
     fi
 
     # 2. Dedicated auth group 'dr-link' & bidirectional cluster link
-    dr_demo_exec "$node_a" bash -c "lxc auth group show dr-link >/dev/null 2>&1 || lxc auth group create dr-link" >/dev/null || return 1
-    dr_demo_exec "$node_b" bash -c "lxc auth group show dr-link >/dev/null 2>&1 || lxc auth group create dr-link" >/dev/null || return 1
+    dr_demo_run "$node_a" bash -c "lxc auth group show dr-link >/dev/null 2>&1 || lxc auth group create dr-link" || return 1
+    dr_demo_run "$node_b" bash -c "lxc auth group show dr-link >/dev/null 2>&1 || lxc auth group create dr-link" || return 1
 
     if ! dr_demo_exec "$node_a" bash -c "lxc cluster link list --format csv | cut -d, -f1 | grep -qx site-b" >/dev/null 2>&1; then
         log_info "Creating bidirectional cluster link between ${DR_SITE_A_PREFIX} and ${DR_SITE_B_PREFIX}..."
         link_tok="$(dr_demo_exec "$node_a" lxc cluster link create site-b --auth-group dr-link | awk 'NF {last=$0} END {print last}')" || return 1
-        dr_demo_exec "$node_b" lxc cluster link create site-a --token "$link_tok" --auth-group dr-link >/dev/null || return 1
+        dr_demo_run "$node_b" lxc cluster link create site-a --token "$link_tok" --auth-group dr-link || return 1
     fi
 
     # 3. Replicated project 'dr-demo', default profile devices & link entitlements on both sites
-    dr_demo_exec "$node_a" bash -s "$DR_PROJECT" "site-b" <<'EOF' >/dev/null || return 1
+    local proj_setup_script='
 set -euo pipefail
 proj="$1"; peer="$2"
 if ! lxc project show "$proj" >/dev/null 2>&1; then
-    lxc project create "$proj" -c features.storage.volumes=true -c "replica.cluster=${peer}"
+    lxc project create "$proj" -c features.storage.volumes=true -c "replica.cluster=${peer}" </dev/null
 else
-    lxc project set "$proj" features.storage.volumes=true
-    lxc project set "$proj" "replica.cluster=${peer}"
+    lxc project set "$proj" features.storage.volumes=true </dev/null
+    lxc project set "$proj" "replica.cluster=${peer}" </dev/null
 fi
-lxc profile show default --project "$proj" | grep -q 'root:' || \
+lxc profile show default --project "$proj" | grep -q "root:" || \
     lxc profile device add default root disk path=/ pool=remote --project "$proj"
-lxc profile show default --project "$proj" | grep -q 'eth0:' || \
+lxc profile show default --project "$proj" | grep -q "eth0:" || \
     lxc profile device add default eth0 nic network=default --project "$proj"
 lxc auth group permission add dr-link project "$proj" operator 2>/dev/null || true
 lxc auth group permission add dr-link project "$proj" can_edit 2>/dev/null || true
-EOF
+'
+    dr_demo_run "$node_a" bash -c "$proj_setup_script" _ "$DR_PROJECT" "site-b" || return 1
+    dr_demo_run "$node_b" bash -c "$proj_setup_script" _ "$DR_PROJECT" "site-a" || return 1
 
-    dr_demo_exec "$node_b" bash -s "$DR_PROJECT" "site-a" <<'EOF' >/dev/null || return 1
-set -euo pipefail
-proj="$1"; peer="$2"
-if ! lxc project show "$proj" >/dev/null 2>&1; then
-    lxc project create "$proj" -c features.storage.volumes=true -c "replica.cluster=${peer}"
-else
-    lxc project set "$proj" features.storage.volumes=true
-    lxc project set "$proj" "replica.cluster=${peer}"
-fi
-lxc profile show default --project "$proj" | grep -q 'root:' || \
-    lxc profile device add default root disk path=/ pool=remote --project "$proj"
-lxc profile show default --project "$proj" | grep -q 'eth0:' || \
-    lxc profile device add default eth0 nic network=default --project "$proj"
-lxc auth group permission add dr-link project "$proj" operator 2>/dev/null || true
-lxc auth group permission add dr-link project "$proj" can_edit 2>/dev/null || true
-EOF
+    # 4. Replicator & leader/standby role reconciliation (handles both fresh setup & post-failover reset!)
+    dr_demo_run "$node_a" bash -c "lxc replicator show to-site-b --project '${DR_PROJECT}' >/dev/null 2>&1 || lxc replicator create to-site-b cluster=site-b --project '${DR_PROJECT}' </dev/null" || return 1
 
-    # 4. Replicator & leader/standby role reconciliation (handles post-failover reset cleanly!)
-    dr_demo_exec "$node_a" bash -c "lxc replicator show to-site-b --project '${DR_PROJECT}' >/dev/null 2>&1 || lxc replicator create to-site-b cluster=site-b --project '${DR_PROJECT}'" >/dev/null || return 1
+    local a_mode=""
+    a_mode="$(dr_demo_exec "$node_a" lxc project show "$DR_PROJECT" 2>/dev/null | awk -F': *' '/^replica_mode:/ {print $2; exit}')"
+    a_mode="${a_mode//[[:space:]\"]/}"
+    b_mode="$(dr_demo_exec "$node_b" lxc project show "$DR_PROJECT" 2>/dev/null | awk -F': *' '/^replica_mode:/ {print $2; exit}')"
+    b_mode="${b_mode//[[:space:]\"]/}"
 
-    b_mode="$(dr_demo_exec "$node_b" lxc project get "$DR_PROJECT" replica.mode 2>/dev/null || true)"
-    b_mode="${b_mode//[[:space:]]/}"
     if [[ "$b_mode" == "leader" ]]; then
         log_info "Site B is currently leader from an earlier failover; failing back to Site A..."
-        dr_demo_exec "$node_a" bash -c "lxc stop --all --force --project '${DR_PROJECT}' >/dev/null 2>&1 || true; lxc project demote-replica '${DR_PROJECT}' >/dev/null 2>&1 || true" >/dev/null
+        dr_demo_exec "$node_a" bash -c "lxc stop --all --force --project '${DR_PROJECT}' >/dev/null 2>&1 || true" >/dev/null
+        [[ "$a_mode" == "leader" ]] && dr_demo_run "$node_a" lxc project demote-replica "$DR_PROJECT"
         dr_demo_exec "$node_b" bash -c "lxc stop --all --force --project '${DR_PROJECT}' >/dev/null 2>&1 || true" >/dev/null
         dr_demo_exec "$node_a" lxc replicator run to-site-b --restore --project "$DR_PROJECT" >/dev/null || true
-        dr_demo_exec "$node_b" lxc project demote-replica "$DR_PROJECT" >/dev/null || return 1
-        dr_demo_exec "$node_a" lxc project promote-replica "$DR_PROJECT" >/dev/null || return 1
+        dr_demo_run "$node_b" lxc project demote-replica "$DR_PROJECT" || return 1
+        dr_demo_run "$node_a" lxc project promote-replica "$DR_PROJECT" || return 1
     else
-        dr_demo_exec "$node_b" bash -c "lxc project demote-replica '${DR_PROJECT}' >/dev/null 2>&1 || true" >/dev/null
-        dr_demo_exec "$node_a" bash -c "lxc project promote-replica '${DR_PROJECT}' >/dev/null 2>&1 || true" >/dev/null
+        if [[ "$b_mode" != "standby" ]]; then
+            dr_demo_run "$node_b" lxc project demote-replica "$DR_PROJECT" || return 1
+        fi
+        if [[ "$a_mode" != "leader" ]]; then
+            dr_demo_run "$node_a" lxc project promote-replica "$DR_PROJECT" || return 1
+        fi
     fi
 
     # 5. Sample workload on Site A ('dr-app' container + custom Ceph volume 'appdata' writing timestamps)
+    if [[ "${DR_DEMO_RESET_CLEAN:-0}" == "1" ]]; then
+        local purge_extra_script='
+set -euo pipefail
+proj="$1"
+for inst in $(lxc list --format csv -c n --project "$proj"); do
+    [[ "$inst" == "dr-app" || -z "$inst" ]] && continue
+    lxc delete --force "$inst" --project "$proj" </dev/null
+done
+'
+        dr_demo_run "$node_a" bash -c "$purge_extra_script" _ "$DR_PROJECT" || return 1
+        dr_demo_run "$node_b" bash -c "$purge_extra_script" _ "$DR_PROJECT" || return 1
+    fi
     log_info "Ensuring demo workload (dr-app + custom Ceph volume appdata) in project '${DR_PROJECT}' on ${DR_SITE_A_PREFIX}..."
-    dr_demo_exec "$node_a" bash -s "$DR_PROJECT" "${UBUNTU_IMAGE:?}" <<'EOF' >/dev/null || return 1
+    local workload_script='
 set -euo pipefail
 proj="$1"; img="$2"
 lxc storage volume show remote appdata --project "$proj" >/dev/null 2>&1 || \
-    lxc storage volume create remote appdata --project "$proj"
+    lxc storage volume create remote appdata --project "$proj" </dev/null
 if ! lxc info dr-app --project "$proj" >/dev/null 2>&1; then
-    lxc launch "$img" dr-app --project "$proj"
+    lxc launch "$img" dr-app --project "$proj" </dev/null
 elif [[ "$(lxc list ^dr-app$ -c s -f csv --project "$proj")" != "RUNNING" ]]; then
-    lxc start dr-app --project "$proj"
+    lxc start dr-app --project "$proj" </dev/null
 fi
-lxc config device show dr-app --project "$proj" | grep -q 'appdata:' || \
+lxc config device show dr-app --project "$proj" | grep -q "appdata:" || \
     lxc config device add dr-app appdata disk pool=remote source=appdata path=/data --project "$proj"
 for _ in {1..30}; do
-    lxc exec dr-app --project "$proj" -- true >/dev/null 2>&1 && break
+    lxc exec dr-app --project "$proj" -- true </dev/null >/dev/null 2>&1 && break
     sleep 2
 done
-lxc exec dr-app --project "$proj" -- bash -c '
+lxc exec dr-app --project "$proj" -- bash -c '\''
 if ! systemctl is-active --quiet dr-ts.service; then
     systemd-run --unit=dr-ts sh -c "while true; do date -Is >> /data/ts.log; sleep 5; done" >/dev/null 2>&1 || true
 fi
+'\'' </dev/null
 '
-EOF
+    dr_demo_run "$node_a" bash -c "$workload_script" _ "$DR_PROJECT" "${UBUNTU_IMAGE:?}" || return 1
 
     # 6. Schedule & initial replication run to Site B
     log_info "Running replication sync (to-site-b) so ${DR_SITE_B_PREFIX} holds an up-to-date standby replica..."
-    dr_demo_exec "$node_a" lxc replicator set to-site-b 'schedule=*/5 * * * *' --project "$DR_PROJECT" >/dev/null || return 1
-    dr_demo_exec "$node_a" lxc replicator run to-site-b --project "$DR_PROJECT" >/dev/null || return 1
+    dr_demo_run "$node_a" lxc replicator set to-site-b 'schedule=*/5 * * * *' --project "$DR_PROJECT" || return 1
+    dr_demo_run "$node_a" lxc replicator run to-site-b --project "$DR_PROJECT" || return 1
     log_success "2-Site DR replication is active: ${DR_SITE_A_PREFIX} (leader, dr-app RUNNING) -> ${DR_SITE_B_PREFIX} (standby, synced)."
 }
 
@@ -295,17 +316,27 @@ dr_demo_install() {
 
 # Resets MAAS demo machines back to Ready without deleting lab-maas.
 dr_reset_maas_demo() {
+    local _
     if ! maas_installed || [[ "$(maas_saved_profile)" != "demo" ]]; then
         return 0
     fi
     log_info "Resetting MAAS demo (releasing any deployed demo machines back to Ready)..."
     if [[ "$(maas_lxc list "local:^${MAAS_VM}$" -c s -f csv 2>/dev/null || true)" != "RUNNING" ]]; then
         maas_lxc start "local:${MAAS_VM}" || return 1
+        for _ in {1..60}; do
+            maas_lxc exec "local:${MAAS_VM}" -- true >/dev/null 2>&1 && break
+            sleep 3
+        done
     fi
     maas_lxc exec "local:${MAAS_VM}" -- bash -c '
 set -euo pipefail
+export PATH="$PATH:/snap/bin"
+for _ in $(seq 1 30); do
+    curl -fsS --max-time 5 "http://localhost:5240/MAAS/api/2.0/version/" >/dev/null 2>&1 && break
+    sleep 3
+done
 maas login admin "http://localhost:5240/MAAS" "$(maas apikey --username admin)" >/dev/null
-ids="$(maas admin machines read | jq -r ".[] | select((.hostname | startswith(\"maas-demo-\")) and .status_name != \"Ready\") | .system_id")"
+ids="$(maas admin machines read | jq -r ".[] | select((.hostname | startswith(\"maas-demo-\")) and .status_name != \"Ready\") | .status_name as \$st | .system_id")"
 for sid in $ids; do
     echo "  Releasing MAAS demo machine ${sid}..."
     maas admin machine release "$sid" >/dev/null || true
@@ -374,7 +405,7 @@ reset_all_demos() {
     if dr_demo_installed; then
         did_any=1
         log_info "Resetting 2-Site MicroCloud DR demo (Site A -> leader, Site B -> standby)..."
-        dr_demo_configure_replication || rc=1
+        DR_DEMO_RESET_CLEAN=1 dr_demo_configure_replication || rc=1
     fi
 
     if (( did_any == 0 )); then

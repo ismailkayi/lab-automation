@@ -105,21 +105,24 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     }
     pkg_cache_warm_snaps >/dev/null
     first_downloads="$(grep -c '^snap download ' "$TMP/snap-calls")"
-    (( first_downloads == 8 )) || fail "Expected 8 snaps downloaded on cold cache, got $first_downloads"
+    (( first_downloads == 9 )) || fail "Expected 9 snaps downloaded on cold cache (including core26), got $first_downloads"
 
     # Second run must hit local cache with 0 new downloads.
     : > "$TMP/snap-calls"
     pkg_cache_warm_snaps >/dev/null
     [[ ! -s "$TMP/snap-calls" ]] || fail "Warm snap cache must not re-download existing blobs: $(cat "$TMP/snap-calls")"
 
-    # Stage snaps to a full K8s Snap workspace: skips already-installed snapd, pushes & installs k8s --classic.
+    # Stage snaps to a multi-node full K8s Snap workspace: skips already-installed snapd/core24,
+    # and stages k8s --classic onto EVERY running node even if `lxc exec` drains stdin.
     : > "$TMP/stage-calls"
     lxc() {
         echo "$*" >> "$TMP/stage-calls"
         if [[ "$1" == "list" ]]; then
-            echo "demo-k8s-snap-cp-1,RUNNING"
+            printf 'demo-k8s-snap-cp-1,RUNNING\ndemo-k8s-snap-worker-1,RUNNING\n'
             return 0
         fi
+        # Simulate real `lxc exec` consuming any unredirected stdin.
+        [[ "$1" == "exec" ]] && cat >/dev/null || true
         if [[ "$*" == *"-- snap list snapd"* || "$*" == *"-- snap list core24"* ]]; then
             return 0
         fi
@@ -133,6 +136,7 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     assert_not_contains "$stage_calls" "snapd.snap"
     assert_contains "$stage_calls" "file push"
     assert_contains "$stage_calls" "local:demo-k8s-snap-cp-1/var/cache/lab-snaps/k8s.snap"
+    assert_contains "$stage_calls" "local:demo-k8s-snap-worker-1/var/cache/lab-snaps/k8s.snap"
 
     # Purge ('1') removes PKG_CACHE_SNAP_DIR too.
     pkg_cache_lxc() { return 1; }

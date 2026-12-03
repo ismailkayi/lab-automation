@@ -48,14 +48,16 @@ cm_random_password() {
     python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(24)))'
 }
 
+# shellcheck disable=SC2120
 cm_saved_profile() {
-    [[ -f "$CM_SETTINGS" ]] || return 0
+    local file="${1:-$CM_SETTINGS}"
+    [[ -f "$file" ]] || return 0
     (
         # shellcheck source=/dev/null
-        source "$CM_SETTINGS"
+        source "$file"
         if [[ -n "${PROFILE:-}" ]]; then
             echo "$PROFILE"
-        elif (( ${PARTICIPANT_COUNT:-0} == 0 )); then
+        elif [[ "${PARTICIPANT_COUNT:-}" == "0" ]]; then
             echo "demo"
         else
             echo "training"
