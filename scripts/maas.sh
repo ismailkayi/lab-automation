@@ -9,8 +9,9 @@ MAAS_NETWORK="lab-maasbr0"
 MAAS_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/maas"
 MAAS_SETTINGS="${MAAS_STATE_DIR}/settings.env"
 MAAS_ACCESS="${MAAS_STATE_DIR}/access.env"
-MAAS_PARTICIPANT_CSV="${MAAS_STATE_DIR}/participant-access.csv"
-MAAS_PARTICIPANT_GUIDE="${MAAS_STATE_DIR}/participant-instructions.txt"
+MAAS_OUTPUT_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/shared-services/maas"
+MAAS_PARTICIPANT_CSV="${MAAS_OUTPUT_DIR}/participant-access.csv"
+MAAS_PARTICIPANT_GUIDE="${MAAS_OUTPUT_DIR}/participant-instructions.txt"
 MAAS_WEB_PORT=5240
 
 # Remember whether sizing or machine count was explicitly provided via the environment.
@@ -371,6 +372,8 @@ maas_check_web() {
 
 maas_write_training_files() {
     local count="${TARGET_COUNT:-$MAAS_TARGET_COUNT}" index slot url="http://${MAAS_IP}:${MAAS_WEB_PORT}/MAAS"
+    mkdir -p "$(dirname "$MAAS_PARTICIPANT_CSV")" "$(dirname "$MAAS_PARTICIPANT_GUIDE")" || return 1
+    chmod 700 "$(dirname "$MAAS_PARTICIPANT_CSV")" || return 1
     (
         umask 077
         echo "username,password,maas_url,pool,machine" > "$MAAS_PARTICIPANT_CSV"
@@ -411,8 +414,8 @@ maas_print_access() {
         ui_card_kv "Admin login" "admin / ${ADMIN_PASSWORD}"
         ui_card_kv "Version" "MAAS ${MAAS_VERSION} (snap channel ${MAAS_CHANNEL})"
         ui_card_kv "Machines" "${MACHINES}"
-        ui_card_kv "Participant CSV" "$MAAS_PARTICIPANT_CSV"
-        ui_card_kv "Participant guide" "$MAAS_PARTICIPANT_GUIDE"
+        ui_card_kv "Participant CSV" "$(lab_display_path "$MAAS_PARTICIPANT_CSV")"
+        ui_card_kv "Participant guide" "$(lab_display_path "$MAAS_PARTICIPANT_GUIDE")"
         ui_card_kv "Instructor shell" "lxc exec ${MAAS_VM} -- bash  (CLI profile 'admin')"
         ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
         ui_card_close

@@ -286,7 +286,7 @@ EOF
     for text in "Landscape training" "Web UI             https://10.152.20.240/" \
         "Username           instructor@landscape.internal" \
         "Client approval    automatic (with registration key)" \
-        "Participant files  ~/.local/state/lab-automation/landscape/"; do
+        "Participant files  ./output/shared-services/landscape/"; do
         assert_contains "$output" "$text"
     done
     python3 - "$output" <<'PY'
@@ -314,7 +314,7 @@ EOF
     output="$(lab_overview_maas)"
     for text in "MAAS training" "Web UI             http://172.31.12.50:5240/MAAS" \
         "Username           admin" "Machines           4 (isolated pools)" \
-        "Participant files  ~/.local/state/lab-automation/maas/"; do
+        "Participant files  ./output/shared-services/maas/"; do
         assert_contains "$output" "$text"
     done
     python3 - "$output" <<'PY'

@@ -351,13 +351,20 @@ Training labs intentionally leave product installation to the participant:
   bootstrap, and application deployment to the participant.
 
 Every training deployment (**menus 5, 6, 7, and 8**) automatically writes or
-updates per-participant access cards under
-`~/.local/state/lab-automation/training-access/cards/<lab>.txt` (mode `0600`)
-and an instructor-only `instructor-summary.txt`. When a participant has both
-MicroCloud and Kubernetes training labs (for example in a 7-day class where
-Kubernetes labs are added later with the same `student01..NN` base name), all of
-that participant's labs are combined into one structured card. Refresh cards at
-any time with:
+updates per-participant access cards and single-file distribution archives under
+`./output/` (gitignored; override via `LAB_OUTPUT_DIR`):
+
+- `./output/student-kits/<lab>-kit.zip`: self-contained zip with the student's
+  card, `id_rsa_lab` (`0600`), `connect.sh` / `connect.ps1` SSH & tunnel
+  helpers, and active training-service configs;
+- `./output/student-cards/<lab>.txt`: plain-text access card (mode `0600`);
+- `./output/instructor/instructor-summary.txt`: instructor-only admin logins &
+  host-wide `sshuttle` command.
+
+When a participant has both MicroCloud and Kubernetes training labs (for example
+in a 7-day class where Kubernetes labs are added later with the same
+`student01..NN` base name), all of that participant's labs are combined into one
+structured card and kit. Refresh cards and kits at any time with:
 
 ```bash
 ./orchestrate.sh --cards [--pro-tokens ~/pro-tokens.txt] [--host-address <HOST_IP>]
@@ -946,7 +953,7 @@ touched.
   true`), so any node registered with the key in `register-node.sh` is accepted
   automatically without waiting for the instructor.
 - Setup exports three owner-only files under
-  `~/.local/state/lab-automation/landscape/`:
+  `./output/shared-services/landscape/`:
   - `landscape-ca.pem`: the server's self-signed CA certificate;
   - `register-node.sh`: a self-contained script (`sudo bash register-node.sh
     <lab_id>`) that installs `landscape-client`, adds `<server-IP>
@@ -974,9 +981,9 @@ The script checks that exact URL, including redirects, before reporting success.
 Browsers on other machines still need a route to the lab subnet via VPN/tunnel.
 The host's `/etc/hosts` file is not modified.
 
-State: `~/.local/state/lab-automation/landscape/` (`settings.env`, `setup.log`,
-plus `landscape-ca.pem`, `register-node.sh` and `participant-instructions.txt`
-in training mode).
+State: `~/.local/state/lab-automation/landscape/` (`settings.env`, `setup.log`),
+plus `./output/shared-services/landscape/` (`landscape-ca.pem`,
+`register-node.sh` and `participant-instructions.txt`) in training mode.
 
 ## COS Lite (Demo and Training)
 
@@ -1050,7 +1057,7 @@ show the change in the instance panels and in the Loki event panels.
   **Nodes** dashboard (`scripts/cos_node_dashboard.json`, filtered by `lab_id`
   and `node`), and creates a shared read-only Grafana account (`training`,
   Viewer role).
-- Setup writes two files under `~/.local/state/lab-automation/cos/`:
+- Setup writes two files under `./output/shared-services/cos/`:
   - `otel-collector.yaml`: OpenTelemetry Collector configuration template with
     a `<LAB_ID>` placeholder;
   - `participant-instructions.txt`: the Grafana and Nodes dashboard addresses,
@@ -1074,8 +1081,8 @@ this host can open them directly; browsers on other machines need a route to
 the COS bridge subnet.
 
 State: `~/.local/state/lab-automation/cos/` (`settings.env`, `access.env`,
-`setup.log`, plus `host-config/` in demo mode or `otel-collector.yaml` and
-`participant-instructions.txt` in training mode).
+`setup.log`, plus `host-config/` in demo mode) and `./output/shared-services/cos/`
+(`otel-collector.yaml` and `participant-instructions.txt`) in training mode.
 
 ## MAAS (Demo and Training)
 
@@ -1160,7 +1167,7 @@ Demo flow:
   non-admin account (`lab01` .. `labNN`, passwords `admingroup1` .. `admingroupN`)
   sees and deploys/releases **only** the machine in its own resource pool
   (`lab-01` .. `lab-NN`).
-- Setup writes two owner-only files under `~/.local/state/lab-automation/maas/`:
+- Setup writes two owner-only files under `./output/shared-services/maas/`:
   - `participant-access.csv`: `username,password,maas_url,pool,machine` for each slot;
   - `participant-instructions.txt`: MAAS web UI URL and the ready-to-paste
     `cloud-init` snippet for Task 1.
@@ -1184,8 +1191,8 @@ maas admin machine release <system_id>
 ```
 
 State: `~/.local/state/lab-automation/maas/` (`settings.env`, `access.env`,
-`setup.log`, plus `participant-access.csv` and `participant-instructions.txt`
-in training mode).
+`setup.log`), plus `./output/shared-services/maas/` (`participant-access.csv`
+and `participant-instructions.txt`) in training mode.
 
 ## MicroCloud Classroom Bundle (Menu 8)
 
@@ -1204,19 +1211,22 @@ environment on one host in a single unattended run:
 3. Runs sequentially without further prompts: MAAS training → Cluster Manager
    → Landscape training → COS Lite training → MicroCloud training batch labs
    (`DEPLOYMENT_MODE=training`; participants still install MicroCloud).
-4. Generates owner-only (`0700`/`0600`) access artifacts under
-   `~/.local/state/lab-automation/training-access/`:
-   - `instructor-summary.txt`: all admin URLs, passwords, host-wide `sshuttle`
-     command, and (when supplied) Ubuntu Pro token assignments;
-   - `cards/<lab>.txt`: one self-contained card per participant with their own
-     node IPs, SSH command, ready-to-run `sshuttle` (Linux/macOS) and `ssh -D`
-     SOCKS5 (Windows/any OS) tunnel commands, OVN uplink values, DR partner,
-     personal Ubuntu Pro token (when supplied), and logins/commands for every
-     installed shared service (never includes service admin passwords);
-   - `kits/<lab>-kit.zip`: a single ready-to-send archive per participant
-     bundling `<lab>-access-card.txt`, `id_rsa_lab` (`0600`), and any active
-     training-service helper files (`register-node.sh`, `landscape-server-ca.pem`,
-     and pre-filled `otelcol-cos.yaml`).
+4. Generates owner-only (`0700`/`0600`) access artifacts under `./output/`
+   (gitignored; override with `LAB_OUTPUT_DIR`):
+   - `instructor/instructor-summary.txt`: all admin URLs, passwords, host-wide
+     `sshuttle` command, and (when supplied) Ubuntu Pro token assignments;
+   - `student-cards/<lab>.txt`: one self-contained card per participant with
+     their own node IPs, SSH command, ready-to-run `sshuttle` (Linux/macOS) and
+     `ssh -D` SOCKS5 (Windows/any OS) tunnel commands, OVN uplink values, DR
+     partner, personal Ubuntu Pro token (when supplied), and logins/commands for
+     every installed shared service (never includes service admin passwords);
+   - `student-kits/<lab>-kit.zip`: a single ready-to-send archive per
+     participant bundling `<lab>-access-card.txt`, `id_rsa_lab` (`0600`),
+     pre-populated `connect.sh` (Linux/macOS) and `connect.ps1` (Windows
+     PowerShell) quick helpers (`check`, `ssh <node>`, `tunnel`, `reset-keys`
+     with automatic key permission fixing and isolated `known_hosts`), and any
+     active training-service helper files (`register-node.sh`,
+     `landscape-server-ca.pem`, and pre-filled `otelcol-cos.yaml`).
 
 To regenerate access cards later (for example after adding another service,
 setting a public host IP, or embedding Ubuntu Pro tokens from a private
@@ -1263,7 +1273,7 @@ power, reset, card, preflight, and teardown actions into one submenu:
    `CM`), and how many VMs are currently attached to Ubuntu Pro (useful both
    after self-paced labs and at Wrap-Up to verify `sudo pro detach`). Every run
    also writes an owner-only completion report to
-   `~/.local/state/lab-automation/lab-overview/student-progress.csv`.
+   `./output/instructor/student-progress.csv`.
 
 ![Student lab status and progress](docs/images/student-progress.png)
 
@@ -1280,12 +1290,12 @@ participants.
 The lab rows (excluding instructor services) are also written to a CSV:
 
 ```text
-~/.local/state/lab-automation/lab-overview/all-labs.csv
+./output/instructor/all-labs.csv
 ```
 
-When per-participant access cards have been generated (by training menus **5-8**
-or `./orchestrate.sh --cards`), the **Export** section also prints their
-directory (`~/.local/state/lab-automation/training-access/cards`).
+When per-participant access cards and kits have been generated (by training
+menus **5-8** or `./orchestrate.sh --cards`), the **Export** section also prints
+their directories (`./output/student-cards` and `./output/student-kits`).
 
 The overview is also shown at the end of every MicroCloud deployment.
 
@@ -1331,7 +1341,7 @@ pre-sales and instructor DR demonstrations:
   `to-site-b` replicator on a **5-minute cron schedule (`schedule=*/5 * * * *`)**
   for all instances (VMs and containers) and custom volumes in `dr-demo`, runs
   an immediate initial sync, and writes a step-by-step live switchover/failover
-  walkthrough to `~/.local/state/lab-automation/dr-demo/walkthrough.txt`.
+  walkthrough to `./output/instructor/dr-demo-walkthrough.txt`.
 - **2-Site MicroCloud DR + Cluster Manager Demo:** deploys or reuses Cluster
   Manager in `demo` profile (`0` student accounts) and automatically enrolls
   both `sitea` and `siteb` via Juju's `enroll-cluster` action so both DR sites
@@ -1633,6 +1643,7 @@ sharing logs.
 | `.github/workflows/ci.yml` | Automated syntax, ShellCheck, OpenTofu and unit-test CI workflow |
 | `tests/` | Targeted regression tests |
 | `docs/images/` | Documentation screenshots |
+| `output/` | Generated student kits, access cards, instructor CSVs & service guides at runtime (gitignored; override via `LAB_OUTPUT_DIR`) |
 | `terraform.tfstate.d/` | Per-workspace OpenTofu state generated at runtime |
 | `inventory_<workspace>.yaml` | Per-lab Ansible inventory generated at runtime |
 

@@ -3,7 +3,7 @@
 # (MicroCloud, K8s Snap, K8s Juju) with nodes, state and addresses on screen, plus a CSV with the same data.
 # Sourced by orchestrate.sh (uses its helpers) or run directly: ./scripts/lab_overview.sh
 
-LAB_OVERVIEW_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/lab-overview"
+LAB_OVERVIEW_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/instructor"
 
 lab_overview_field() {
     ui_card_kv "$1" "$2"
@@ -177,7 +177,7 @@ lab_overview_landscape() {
     fi
     if [[ "$profile" == "training" ]]; then
         lab_overview_field "Client approval" "automatic (with registration key)"
-        lab_overview_field "Participant files" "${LANDSCAPE_STATE_DIR/#"$HOME"/\~}/"
+        lab_overview_field "Participant files" "$(lab_display_path "$(dirname "$LANDSCAPE_PARTICIPANT_GUIDE")")/"
     else
         clients="$(landscape_instances | grep -c "^${LANDSCAPE_CLIENT_PREFIX}-")" || :
         lab_overview_field "Demo clients" "${clients:-0} container(s)"
@@ -259,7 +259,7 @@ lab_overview_maas() {
             lab_overview_field "Version" "MAAS ${MAAS_VERSION}"
             if [[ "${PROFILE:-$profile}" == "training" ]]; then
                 lab_overview_field "Machines" "${TARGET_COUNT:-$MAAS_TARGET_COUNT} (isolated pools)"
-                lab_overview_field "Participant files" "${MAAS_STATE_DIR/#"$HOME"/\~}/"
+                lab_overview_field "Participant files" "$(lab_display_path "$(dirname "$MAAS_PARTICIPANT_GUIDE")")/"
             fi
         )
         ui_card_close
@@ -461,14 +461,14 @@ lab_overview() {
     chmod 600 "$csv"
 
     print_section "Export"
-    print_kv "CSV (all labs)" "$csv"
+    print_kv "CSV (all labs)" "$(lab_display_path "$csv")"
     if [[ -d "${TRAINING_CARDS_DIR:-}" ]] && compgen -G "${TRAINING_CARDS_DIR}/*.txt" >/dev/null; then
-        print_kv "Access cards" "${TRAINING_CARDS_DIR/#"$HOME"/\~}"
+        print_kv "Access cards" "$(lab_display_path "$TRAINING_CARDS_DIR")"
     fi
     local kits_dir=""
     kits_dir="$(tb_kits_dir 2>/dev/null || true)"
     if [[ -n "$kits_dir" && -d "$kits_dir" ]] && compgen -G "${kits_dir}/*-kit.zip" >/dev/null; then
-        print_kv "Participant kits" "${kits_dir/#"$HOME"/\~}"
+        print_kv "Participant kits" "$(lab_display_path "$kits_dir")"
     fi
 }
 
@@ -793,7 +793,7 @@ lab_student_progress() {
         print_kv "DR / Cluster Manager" "${dr_labs} DR linked, ${cm_labs} CM enrolled"
     fi
     print_kv "Ubuntu Pro attached VMs" "${total_pro_attached}"
-    print_kv "Progress CSV" "${progress_csv/#"$HOME"/\~}"
+    print_kv "Progress CSV" "$(lab_display_path "$progress_csv")"
 }
 
 lab_overview_menu() {

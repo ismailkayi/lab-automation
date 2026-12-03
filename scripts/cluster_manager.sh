@@ -6,6 +6,7 @@ CM_VM="lab-cluster-manager"
 CM_NETWORK="lab-cmbr0"
 CM_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/cluster-manager"
 CM_SETTINGS="${CM_STATE_DIR}/settings.env"
+CM_PARTICIPANT_CSV="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/shared-services/cluster-manager/participant-access.csv"
 CM_GUEST_SCRIPT="${SCRIPT_DIR}/scripts/cluster_manager_guest.sh"
 
 cm_lxc() { lxc --project default "$@" </dev/null; }
@@ -260,6 +261,12 @@ Cluster Manager:  ${manager}
 Instructor login: instructor / ${INSTRUCTOR_PASSWORD}
 Keycloak admin:   ${keycloak}/admin/  lab-admin / ${KEYCLOAK_ADMIN_PASSWORD}
 EOF
+        if (( PARTICIPANT_COUNT > 0 )) && [[ "$CM_STATE_DIR" == *"/lab-automation/cluster-manager" ]]; then
+            mkdir -p "$(dirname "$CM_PARTICIPANT_CSV")"
+            chmod 700 "$(dirname "$CM_PARTICIPANT_CSV")"
+            cp -f "$csv" "$CM_PARTICIPANT_CSV"
+            chmod 600 "$CM_PARTICIPANT_CSV"
+        fi
     )
 }
 
@@ -422,7 +429,9 @@ cm_show_access() {
             ui_card_kv "Instructor login" "instructor / ${INSTRUCTOR_PASSWORD}"
             ui_card_kv "Keycloak admin" "http://${SUBNET_PREFIX}.210:8080/admin/  (lab-admin / ${KEYCLOAK_ADMIN_PASSWORD})"
             if (( ${PARTICIPANT_COUNT:-0} > 0 )); then
-                ui_card_kv "Participant list" "${CM_STATE_DIR}/participant-access.csv (${PARTICIPANT_COUNT} accounts)"
+                local shown_csv="${CM_STATE_DIR}/participant-access.csv"
+                [[ -f "${CM_PARTICIPANT_CSV:-}" ]] && shown_csv="$(lab_display_path "$CM_PARTICIPANT_CSV")"
+                ui_card_kv "Participant list" "${shown_csv} (${PARTICIPANT_COUNT} accounts)"
             else
                 ui_card_kv "Participant list" "none (demo profile)"
             fi
@@ -468,7 +477,7 @@ cm_remove() {
     if [[ "$network_exists" == "true" ]]; then
         cm_lxc network delete "local:${CM_NETWORK}" || return 1
     fi
-    rm -f -- "$CM_SETTINGS" "${CM_STATE_DIR}/participant-access.csv" \
+    rm -f -- "$CM_SETTINGS" "${CM_STATE_DIR}/participant-access.csv" "${CM_PARTICIPANT_CSV:-}" \
         "${CM_STATE_DIR}/instructor-access.txt" "${CM_STATE_DIR}/setup.log" || return 1
     log_success "Cluster Manager service removed."
 }

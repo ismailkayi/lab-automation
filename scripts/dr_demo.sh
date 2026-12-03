@@ -4,7 +4,7 @@
 # shellcheck disable=SC2034,SC2120
 
 DR_DEMO_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/dr-demo"
-DR_DEMO_GUIDE="${DR_DEMO_STATE_DIR}/walkthrough.txt"
+DR_DEMO_GUIDE="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/instructor/dr-demo-walkthrough.txt"
 DR_SITE_A_PREFIX="sitea"
 DR_SITE_B_PREFIX="siteb"
 DR_SITE_A_WS="sitea_microcloud"
@@ -208,8 +208,8 @@ dr_demo_write_walkthrough() {
     fi
 
     umask 077
-    mkdir -p "$DR_DEMO_STATE_DIR"
-    chmod 700 "$DR_DEMO_STATE_DIR"
+    mkdir -p "$DR_DEMO_STATE_DIR" "$(dirname "$DR_DEMO_GUIDE")"
+    chmod 700 "$DR_DEMO_STATE_DIR" "$(dirname "$DR_DEMO_GUIDE")"
     cat > "$DR_DEMO_GUIDE" <<EOF
 2-Site MicroCloud DR Demo — Live Walkthrough
 ==========================================================
@@ -253,7 +253,7 @@ EOF
     if (( with_cm == 1 )) && [[ -n "$cm_url" ]]; then
         ui_card_kv "Cluster Manager" "${cm_url} (both sites enrolled)"
     fi
-    ui_card_kv "Walkthrough guide" "$DR_DEMO_GUIDE"
+    ui_card_kv "Walkthrough guide" "$(lab_display_path "$DR_DEMO_GUIDE")"
     ui_card_close
 }
 

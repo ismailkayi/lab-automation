@@ -9,8 +9,9 @@ COS_NETWORK="lab-cosbr0"
 COS_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/cos"
 COS_SETTINGS="${COS_STATE_DIR}/settings.env"
 COS_ACCESS="${COS_STATE_DIR}/access.env"
-COS_COLLECTOR_CONFIG="${COS_STATE_DIR}/otel-collector.yaml"
-COS_PARTICIPANT_GUIDE="${COS_STATE_DIR}/participant-instructions.txt"
+COS_OUTPUT_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/shared-services/cos"
+COS_COLLECTOR_CONFIG="${COS_OUTPUT_DIR}/otel-collector.yaml"
+COS_PARTICIPANT_GUIDE="${COS_OUTPUT_DIR}/participant-instructions.txt"
 COS_METRICS_PORT=8444
 
 COS_VM_CPU="${COS_VM_CPU:-4}"
@@ -337,6 +338,8 @@ cos_run_setup() {
 cos_write_training_files() {
     local remote_write_url="${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
     local viewer_user="${TRAINING_USER:-training}"
+    mkdir -p "$(dirname "$COS_COLLECTOR_CONFIG")" "$(dirname "$COS_PARTICIPANT_GUIDE")" || return 1
+    chmod 700 "$(dirname "$COS_COLLECTOR_CONFIG")" || return 1
     (
         umask 077
         cat > "$COS_COLLECTOR_CONFIG" <<EOF
@@ -461,8 +464,8 @@ cos_print_access() {
         ui_card_kv "Node dashboard" "http://${COS_IP}${DASHBOARD_PATH}"
         ui_card_kv "Remote write" "${PROM_REMOTE_WRITE_URL:-http://${COS_IP}/cos-prometheus-0/api/v1/write}"
         ui_card_kv "Collector snap" "sudo snap install opentelemetry-collector --channel=${COS_OTEL_COLLECTOR_CHANNEL}"
-        ui_card_kv "Collector template" "$COS_COLLECTOR_CONFIG"
-        ui_card_kv "Participant guide" "$COS_PARTICIPANT_GUIDE"
+        ui_card_kv "Collector template" "$(lab_display_path "$COS_COLLECTOR_CONFIG")"
+        ui_card_kv "Participant guide" "$(lab_display_path "$COS_PARTICIPANT_GUIDE")"
         ui_card_kv "Host LXD" "untouched (no automatic host metrics or Loki configuration)"
         ui_card_kv "Access" "Browsers on this host; remote browsers need route to ${SUBNET_PREFIX}.0/24"
         ui_card_close

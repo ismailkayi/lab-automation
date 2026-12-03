@@ -2,6 +2,18 @@
 
 All notable changes to Canonical Lab Automation are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Quick SSH & Tunnel Helpers Inside Participant Kits (`connect.sh` & `connect.ps1`)**
+  - Each `<lab>-kit.zip` now includes pre-populated `connect.sh` (Linux / macOS / WSL, `0755`) and `connect.ps1` (Windows PowerShell, `0644`) helpers with `list`, `check`, `ssh <node>` (and node-alias shorthands), `tunnel` (`sshuttle` or `127.0.0.1:1080` SOCKS5), and `reset-keys` commands, automatic SSH key permission repair (`chmod 600` / `icacls`), `IdentitiesOnly=yes`, and an isolated kit-local `known_hosts` file.
+
+### Changed
+
+- **Visible Partner-Host `./output/` Handoff Directory**
+  - Human-facing generated deliverables now live in a visible, gitignored `./output/` directory next to `orchestrate.sh` (overridable via `LAB_OUTPUT_DIR`), cleanly separated into `output/student-kits/`, `output/student-cards/`, `output/instructor/` (`instructor-summary.txt`, `all-labs.csv`, `student-progress.csv`, `dr-demo-walkthrough.txt`), and `output/shared-services/{cluster-manager,landscape,cos,maas}/`, while internal VM/daemon state remains isolated under `~/.local/state/lab-automation/`.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

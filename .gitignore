@@ -15,3 +15,7 @@ inventory*.ini
 # Crash log files
 crash.log
 crash.*.log
+
+# Generated lab handoff & instructor output files
+/output/
+

@@ -4,10 +4,11 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=../orchestrate.sh
-source "${REPO_ROOT}/orchestrate.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
+export LAB_OUTPUT_DIR="$TMP/output"
+# shellcheck source=../orchestrate.sh
+source "${REPO_ROOT}/orchestrate.sh"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 assert_contains() { [[ "$1" == *"$2"* ]] || fail "Expected '$2' in '$1'"; }

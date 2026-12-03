@@ -9,9 +9,10 @@ LANDSCAPE_FQDN="landscape.demo.internal"
 LANDSCAPE_CLIENT_PREFIX="lab-landscape-client"
 LANDSCAPE_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lab-automation/landscape"
 LANDSCAPE_SETTINGS="${LANDSCAPE_STATE_DIR}/settings.env"
-LANDSCAPE_CA_FILE="${LANDSCAPE_STATE_DIR}/landscape-ca.pem"
-LANDSCAPE_REGISTER_SCRIPT="${LANDSCAPE_STATE_DIR}/register-node.sh"
-LANDSCAPE_PARTICIPANT_GUIDE="${LANDSCAPE_STATE_DIR}/participant-instructions.txt"
+LANDSCAPE_OUTPUT_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR:-.}/output}/shared-services/landscape"
+LANDSCAPE_CA_FILE="${LANDSCAPE_OUTPUT_DIR}/landscape-ca.pem"
+LANDSCAPE_REGISTER_SCRIPT="${LANDSCAPE_OUTPUT_DIR}/register-node.sh"
+LANDSCAPE_PARTICIPANT_GUIDE="${LANDSCAPE_OUTPUT_DIR}/participant-instructions.txt"
 
 LANDSCAPE_VM_CPU="${LANDSCAPE_VM_CPU:-2}"
 LANDSCAPE_VM_MEMORY_GIB="${LANDSCAPE_VM_MEMORY_GIB:-8}"
@@ -327,6 +328,8 @@ landscape_client_exec() {
 
 landscape_write_training_files() {
     local ip="$1" ca_content=""
+    mkdir -p "$(dirname "$LANDSCAPE_CA_FILE")" "$(dirname "$LANDSCAPE_REGISTER_SCRIPT")" "$(dirname "$LANDSCAPE_PARTICIPANT_GUIDE")" || return 1
+    chmod 700 "$(dirname "$LANDSCAPE_CA_FILE")" || return 1
     landscape_lxc file pull "local:${LANDSCAPE_VM}/etc/ssl/certs/landscape_server_ca.crt" "$LANDSCAPE_CA_FILE" || return 1
     chmod 600 "$LANDSCAPE_CA_FILE" || return 1
     ca_content="$(cat "$LANDSCAPE_CA_FILE")" || return 1
@@ -456,9 +459,9 @@ landscape_install() {
         ui_card_kv "Server IP" "$ip"
         ui_card_kv "Client approval" "automatic (with registration key)"
         ui_card_kv "Demo clients" "0 (participants register their own nodes)"
-        ui_card_kv "Register script" "$LANDSCAPE_REGISTER_SCRIPT"
-        ui_card_kv "Server CA" "$LANDSCAPE_CA_FILE"
-        ui_card_kv "Participant guide" "$LANDSCAPE_PARTICIPANT_GUIDE"
+        ui_card_kv "Register script" "$(lab_display_path "$LANDSCAPE_REGISTER_SCRIPT")"
+        ui_card_kv "Server CA" "$(lab_display_path "$LANDSCAPE_CA_FILE")"
+        ui_card_kv "Participant guide" "$(lab_display_path "$LANDSCAPE_PARTICIPANT_GUIDE")"
         ui_card_kv "Access" "IP URL directly; remote browsers need VPN/tunnel"
         ui_card_close
         return 0

@@ -20,6 +20,7 @@ DIM='\033[2m'
 NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAB_OUTPUT_DIR="${LAB_OUTPUT_DIR:-${SCRIPT_DIR}/output}"
 SSH_KEY_PATH="$HOME/.ssh/id_rsa_lab"
 LXD_NETWORK_NAME=""
 LXD_STORAGE_POOL=""
@@ -349,6 +350,15 @@ print_kv() {
     local key="$1"
     local value="$2"
     printf '  %-30s %b\n' "$key" "$value"
+}
+
+lab_display_path() {
+    local p="$1"
+    if [[ -n "${SCRIPT_DIR:-}" && "$p" == "${SCRIPT_DIR}/"* ]]; then
+        printf './%s' "${p#"${SCRIPT_DIR}/"}"
+    else
+        printf '%s' "${p/#"$HOME"/\~}"
+    fi
 }
 
 round_down_even() {
@@ -3850,7 +3860,7 @@ destroy_menu() {
                 echo "  - ${ws}"
             done
             if [[ -n "${TRAINING_ACCESS_DIR:-}" && -d "$TRAINING_ACCESS_DIR" ]]; then
-                echo "  - Saved training access cards (${TRAINING_ACCESS_DIR})"
+                echo "  - Saved lab output & participant access files ($(lab_display_path "$TRAINING_ACCESS_DIR"))"
             fi
             echo ""
             read -r -p "Type 'yes' to destroy ALL ${#envs[@]} active environment(s): " destroy_confirm || destroy_confirm=""
@@ -3876,7 +3886,7 @@ destroy_menu() {
             if pkg_cache_installed; then
                 pkg_cache_destroy 0 || return 1
             fi
-            if [[ -n "${TRAINING_ACCESS_DIR:-}" && "$TRAINING_ACCESS_DIR" == *"/lab-automation/"* ]]; then
+            if [[ -n "${TRAINING_ACCESS_DIR:-}" && ( "$TRAINING_ACCESS_DIR" == *"/lab-automation/"* || "$TRAINING_ACCESS_DIR" == "${LAB_OUTPUT_DIR:-}" ) ]]; then
                 rm -rf -- "$TRAINING_ACCESS_DIR"
             fi
             log_success "All active environments and saved training access cards removed."
@@ -3972,7 +3982,7 @@ environment_management_menu() {
             4) reset_all_demos || return $? ;;
             5)
                 tb_write_access_cards || return $?
-                log_success "Participant access cards & kits written to ${TRAINING_CARDS_DIR} and $(tb_kits_dir)"
+                log_success "Participant access cards & kits written to $(lab_display_path "$TRAINING_CARDS_DIR") and $(lab_display_path "$(tb_kits_dir)")"
                 ;;
             6) run_preflight || return $? ;;
             7) destroy_menu || return $? ;;
@@ -4698,9 +4708,9 @@ fi
 if [[ "$DEPLOYMENT_MODE" == "training" ]]; then
     if tb_write_access_cards; then
         print_section "Participant Access Cards"
-        print_kv "Cards directory" "$TRAINING_CARDS_DIR"
-        print_kv "Participant kits" "$(tb_kits_dir)"
-        print_kv "Instructor summary" "$TRAINING_INSTRUCTOR_SUMMARY"
+        print_kv "Cards directory" "$(lab_display_path "$TRAINING_CARDS_DIR")"
+        print_kv "Participant kits" "$(lab_display_path "$(tb_kits_dir)")"
+        print_kv "Instructor summary" "$(lab_display_path "$TRAINING_INSTRUCTOR_SUMMARY")"
     else
         log_warn "Could not update participant access cards. Run './orchestrate.sh --cards' to retry."
     fi

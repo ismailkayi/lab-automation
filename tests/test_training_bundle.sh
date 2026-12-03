@@ -224,22 +224,55 @@ EOF
         assert_not_contains "$body" "MaasAdminSecret999"
     done
 
-    python3 - "$(tb_kits_dir)/student01-kit.zip" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as zf:
+    python3 - "$(tb_kits_dir)/student01-kit.zip" "$TMP/unzipped-kit" <<'PY'
+import os, stat, sys, zipfile
+zip_path, out_dir = sys.argv[1], sys.argv[2]
+os.makedirs(out_dir, exist_ok=True)
+with zipfile.ZipFile(zip_path) as zf:
     modes = {zi.filename: (zi.external_attr >> 16) & 0o777 for zi in zf.infolist()}
     assert modes["student01-kit/student01-access-card.txt"] == 0o600, modes
     assert modes["student01-kit/id_rsa_lab"] == 0o600, modes
+    assert modes["student01-kit/connect.sh"] == 0o755, modes
+    assert modes["student01-kit/connect.ps1"] == 0o644, modes
     assert modes["student01-kit/register-node.sh"] == 0o755, modes
     assert modes["student01-kit/landscape-server-ca.pem"] == 0o644, modes
     assert modes["student01-kit/otelcol-cos.yaml"] == 0o644, modes
     otel = zf.read("student01-kit/otelcol-cos.yaml").decode()
     assert 'lab_id: "student01"' in otel, otel
-    for name in zf.namelist():
-        text = zf.read(name).decode()
+    ps1 = zf.read("student01-kit/connect.ps1").decode()
+    assert "Alias = 'node-1'" in ps1 and "10.0.0.10" in ps1, ps1
+    for zi in zf.infolist():
+        text = zf.read(zi.filename).decode()
         for secret in ("CmAdminSecret999", "KcAdminSecret999", "CosAdminSecret999", "MaasAdminSecret999"):
-            assert secret not in text, f"Secret {secret} leaked in {name}"
+            assert secret not in text, f"Secret {secret} leaked in {zi.filename}"
+        zf.extract(zi, out_dir)
+        os.chmod(os.path.join(out_dir, zi.filename), (zi.external_attr >> 16) & 0o777)
 PY
+
+    kit_root="$TMP/unzipped-kit/student01-kit"
+    bash -n "$kit_root/connect.sh"
+    mkdir -p "$TMP/mock-ssh-bin"
+    cat > "$TMP/mock-ssh-bin/ssh" <<'EOF'
+#!/bin/bash
+echo "mock-ssh $*" >> "${MOCK_SSH_LOG}"
+echo "student01-node-1"
+EOF
+    chmod +x "$TMP/mock-ssh-bin/ssh"
+    # Simulate a GUI unzip tool resetting id_rsa_lab to 0644; connect.sh must restore 0600 automatically.
+    chmod 644 "$kit_root/id_rsa_lab"
+    : > "$TMP/mock-ssh.log"
+    list_out="$(PATH="$TMP/mock-ssh-bin:$PATH" "$kit_root/connect.sh" list)"
+    assert_contains "$list_out" "node-1"
+    assert_contains "$list_out" "10.0.0.10"
+    check_out="$(MOCK_SSH_LOG="$TMP/mock-ssh.log" PATH="$TMP/mock-ssh-bin:$PATH" "$kit_root/connect.sh" check)"
+    [[ "$(stat -c %a "$kit_root/id_rsa_lab")" == "600" ]] || fail "connect.sh check must fix id_rsa_lab mode to 600"
+    assert_contains "$check_out" "[OK]   node-1"
+    PATH="$TMP/mock-ssh-bin:$PATH" MOCK_SSH_LOG="$TMP/mock-ssh.log" "$kit_root/connect.sh" 1 lxc list >/dev/null
+    PATH="$TMP/mock-ssh-bin:$PATH" MOCK_SSH_LOG="$TMP/mock-ssh.log" "$kit_root/connect.sh" tunnel socks 2080 >/dev/null
+    ssh_calls="$(cat "$TMP/mock-ssh.log")"
+    assert_contains "$ssh_calls" "IdentitiesOnly=yes"
+    assert_contains "$ssh_calls" "ubuntu@10.0.0.10 lxc list"
+    assert_contains "$ssh_calls" "-D 2080 -N -l labadmin 203.0.113.10"
 
     # DR pairing + SSH tunnel CIDRs (own + partner uplink + mgmt + shared services) + MAAS slots.
     card1="$(cat "$TRAINING_CARDS_DIR/student01.txt")"
@@ -420,6 +453,16 @@ PY
     assert_contains "$combo_card" "3. Canonical Kubernetes — Snap Training Lab"
     assert_contains "$combo_card" "4. Canonical Kubernetes — Juju Training Lab"
     assert_contains "$(cat "$TRAINING_INSTRUCTOR_SUMMARY")" "Participants:     2 (MicroCloud: 2, K8s Snap: 1, K8s Juju: 1)"
+    python3 - "$(tb_kits_dir)/student01-kit.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    sh = zf.read("student01-kit/connect.sh").decode()
+    for expected in ("node-1|mc-node-1,1|MicroCloud|10.10.0.5",
+                     "snap-cp-1||K8s Snap|10.10.0.11",
+                     "ctrl|juju-ctrl|K8s Juju|10.10.0.20",
+                     "juju-cp-1||K8s Juju|10.10.0.21"):
+        assert expected in sh, f"Missing {expected!r} in combined connect.sh"
+PY
 
     # 8d. Destroying MicroCloud lab while K8s Snap & Juju remain refreshes student01.txt instead of deleting it.
     destroy_environment() { :; }
