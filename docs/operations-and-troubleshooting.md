@@ -10,9 +10,10 @@ caching (`--cache`), and common troubleshooting checks.
 
 ## Environment Management (Menu 13 & CLI)
 
-All inspection, power, reset, preflight, and teardown operations are available
-both interactively under **13) Manage Environments** and directly via
-`lab-automation` flags:
+All inspection, power, reset, preflight, and teardown operations are grouped
+under **13) Manage Environments** (**Status & Visibility**, **Power & Demo
+Lifecycle**, **Classroom & Host Readiness**, and **Teardown**) and exposed
+directly via `lab-automation` flags:
 
 ### 1. Environment Details & Logins (`--overview`)
 
@@ -115,7 +116,7 @@ lab-automation --remote ubuntu@203.0.113.50 --pull-only
 
 ```bash
 lab-automation --update              # update current branch (default: main)
-lab-automation --update v1.1.1       # switch/pin to a specific release tag
+lab-automation --update v1.2.0       # switch/pin to a specific release tag
 ```
 
 1. **Active-lock protection:** aborts safely if a `tofu` or `ansible-playbook`
@@ -166,6 +167,11 @@ lab-automation --cache [status|enable|warm|warm-snaps|disable|purge]
   bridge forwarding.
 - **MicroCloud 4-NIC subnet collision:** pick an unused `/24` outside host
   routes, LXD bridges, and `172.30.0.0/16` (`OVN` uplink pool).
+- **Bastion / jumphost rejects `ProxyJump` (`administratively prohibited`):**
+  no routing, `ip_forward`, `iptables`, or `sudo` is needed on the bastion,
+  only OpenSSH TCP forwarding (`AllowTcpForwarding yes`, the OpenSSH default, or
+  `AllowTcpForwarding local` + `PermitOpen <LAB_HOST_IP>:22` on hardened
+  corporate bastions).
 - **Interrupted deployment:** for single labs, either re-run **Manage an
   existing lab → Reconcile / Rebuild** or remove via **13 → 7) Destroy
   environments**; for batches, re-run the same batch parameters to resume only

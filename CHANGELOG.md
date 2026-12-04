@@ -2,7 +2,7 @@
 
 All notable changes to Canonical Lab Automation are documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-04
 
 ### Added & Changed
 
@@ -12,6 +12,8 @@ All notable changes to Canonical Lab Automation are documented in this file.
   - Generates an executable `connect-host.sh` helper (`tunnel`, `host`, and `vm <VM_IP>` ProxyJump SSH) inside `remote-outputs/<host>/`.
 - **Grouped Menu 13 (`Manage Environments`) Layout**
   - Organized the 7 management options under clear `▸` subheadings (**Status & Visibility**, **Power & Demo Lifecycle**, **Classroom & Host Readiness**, **Teardown**) while preserving existing option numbers.
+- **Streamlined `README.md` & Modular `docs/` Reference Guides**
+  - Distilled `README.md` into a concise quick-start and unified `lab-automation` CLI overview while organizing deep scenario/networking, shared-service/classroom, and operations/troubleshooting references under `docs/`.
 
 ## [1.1.1] - 2026-12-03
 

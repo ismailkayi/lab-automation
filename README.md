@@ -32,7 +32,7 @@ it at any blank SSH-reachable Ubuntu Server — only `ssh` and `tar` are needed 
 your laptop:
 
 ```bash
-lab-automation --remote ubuntu@<SERVER_IP> -i ~/.ssh/key.pem
+lab-automation --remote ubuntu@<SERVER_IP> -i ~/.ssh/key.pem [-J jump@bastion [--jump-key ~/.ssh/bastion.pem]]
 lab-automation --remote ubuntu@<SERVER_IP> -i ~/.ssh/key.pem --tunnel
 ```
 
@@ -103,7 +103,7 @@ using `--remote`) with owner-only `0700`/`0600` permissions:
 output/
 ├── student-kits/      # <lab>-kit.zip (access card + id_rsa_lab + connect.sh & connect.ps1 + service configs)
 ├── student-cards/     # <lab>.txt plain-text participant cards
-├── instructor/        # instructor-summary.txt, all-labs.csv, student-progress.csv, dr-demo-walkthrough.txt
+├── instructor/        # instructor-summary.txt, all-labs.csv, student-progress.csv, dr-demo-walkthrough.txt, tunnel-access.txt
 └── shared-services/   # cluster-manager/, landscape/, cos/, maas/ participant files
 ```
 
@@ -176,4 +176,4 @@ curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/staging/i
 - [**Lab Scenarios, Networking & Capacity Sizing**](docs/scenarios-and-networking.md) — Full vs. Training modes, MicroCloud 2-NIC/4-NIC & OVN uplinks, 2-Site DR Demo, Kubernetes Snap/Juju, and batch capacity rules
 - [**Shared Services, Classroom Bundle & Student Kits**](docs/shared-services-and-classroom.md) — Menu 8 Classroom Bundle, `connect.sh` / `connect.ps1`, Cluster Manager, Landscape, COS Lite, and MAAS (`Demo` & `Training` profiles)
 - [**Operations, Remote Mode, Updates & Troubleshooting**](docs/operations-and-troubleshooting.md) — Menu 13 tools, `--remote`, `--update`, `versions.env`, automatic download cache (`--cache`), and troubleshooting
-- [**Changelog**](CHANGELOG.md) — Release history (`v1.0.0` → `v1.1.1`)
+- [**Changelog**](CHANGELOG.md) — Release history (`v1.0.0` → `v1.2.0`)
