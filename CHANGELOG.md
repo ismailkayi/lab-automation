@@ -2,6 +2,15 @@
 
 All notable changes to Canonical Lab Automation are documented in this file.
 
+## [1.2.1] - 2026-12-14
+
+### Added
+
+- **Isolated Student OS SSH Tunnel Accounts (`--tunnel-users`, Menu 8 & Menu 13)**
+  - Added `scripts/tunnel_users.sh` (`lab-automation --tunnel-users [status|sync|create|remove]` and **Menu 13 → 8) Student SSH tunnel accounts**) to create, inspect, and clean up strictly unprivileged per-participant OS accounts (`student01..NN`, locked password, `id_rsa_lab.pub` SSH key, never in `sudo` or `lxd`) with GECOS ownership tagging so pre-existing human/service accounts are never modified or deleted.
+  - Integrated into **Menu 8 (`MicroCloud Classroom Bundle`)** upfront prompts and **`tb_write_access_cards`**: when a managed tunnel account exists for `<lab>`, its access card and `<lab>-kit.zip` helpers (`connect.sh` / `connect.ps1`) automatically target `<lab>@<HOST_IP>` instead of sharing the instructor's administrative SSH account (including under `--remote`).
+  - Automatic teardown cleanup: removing a student's last training lab deletes that student's managed tunnel account, and `Destroy → a` (or dedicated destroy item) terminates open tunnel processes for managed UIDs and removes all managed student tunnel accounts.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added & Changed

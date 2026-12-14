@@ -45,7 +45,7 @@ assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "Did not expect '$2' in: $1
     mkdir -p "$unpack"
     remote_pack_code_bundle | tar -xzf - -C "$unpack"
     for required in orchestrate.sh prep_host.sh versions.env main.tf .terraform.lock.hcl \
-        playbooks/microcloud.yml scripts/remote.sh scripts/training_bundle.sh; do
+        playbooks/microcloud.yml scripts/remote.sh scripts/training_bundle.sh scripts/tunnel_users.sh; do
         [[ -e "$unpack/$required" ]] || fail "Missing $required in remote code bundle"
     done
     for forbidden in .git .terraform terraform.tfstate terraform.tfstate.d output remote-outputs; do

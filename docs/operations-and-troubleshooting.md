@@ -59,12 +59,26 @@ and nested virtualization, LXD storage/bridge defaults, Docker/UFW bridge
 forwarding rules (`FORWARD` policy), and outbound allowlist reachability
 (`--skip-network` skips outbound HTTP probes).
 
-### 6. Teardown (`13 → 7) Destroy environments`)
+### 6. Student SSH Tunnel Accounts (`--tunnel-users` / `13 → 8`)
+
+Creates, inspects, or removes strictly unprivileged OS accounts (`student01..NN`)
+on the lab host (locked password, `id_rsa_lab.pub` SSH key, never in `sudo` or
+`lxd`) and injects each student's username into their access card and
+`<lab>-kit.zip` helpers (`connect.sh` / `connect.ps1`):
+
+```bash
+lab-automation --tunnel-users sync      # create/verify accounts for active training labs & refresh kits
+lab-automation --tunnel-users status    # list managed tunnel accounts
+lab-automation --tunnel-users remove    # remove all managed tunnel accounts
+```
+
+### 7. Teardown (`13 → 7) Destroy environments`)
 
 Supports destroying a single workspace/service, all labs matching a prefix
 (`p`), or the entire classroom (`a`, including shared services, `lab-pkg-cache`,
-and `./output/`). Running lab VMs automatically execute a best-effort
-`pro detach --assume-yes` before deletion so Ubuntu Pro token seats are freed.
+managed student tunnel accounts, and `./output/`). Running lab VMs automatically
+execute a best-effort `pro detach --assume-yes` before deletion so Ubuntu Pro
+token seats are freed.
 
 ![Destroy confirmation](images/confirm-destroy.png)
 

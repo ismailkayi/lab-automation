@@ -3897,11 +3897,18 @@ destroy_workspace_by_name() {
         "$current_k8s_cp_count" "$current_k8s_worker_count" \
         "$env_deployment_mode" "$current_microcloud_node_count" || return 1
 
-    if [[ "$env_deployment_mode" == "training" && -n "${TRAINING_CARDS_DIR:-}" && -d "$TRAINING_CARDS_DIR" ]]; then
+    if [[ "$env_deployment_mode" == "training" ]]; then
         if tofu workspace list 2>/dev/null | sed 's/^[*[:space:]]*//' | grep -Eq "^${env_prefix}_training-"; then
-            tb_write_access_cards || log_warn "Could not refresh access card for ${env_prefix}."
+            if [[ -n "${TRAINING_CARDS_DIR:-}" && -d "$TRAINING_CARDS_DIR" ]]; then
+                tb_write_access_cards || log_warn "Could not refresh access card for ${env_prefix}."
+            fi
         else
-            rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt" "$(tb_kits_dir)/${env_prefix}-kit.zip"
+            if [[ -n "${TRAINING_CARDS_DIR:-}" && -d "$TRAINING_CARDS_DIR" ]]; then
+                rm -f -- "${TRAINING_CARDS_DIR}/${env_prefix}.txt" "$(tb_kits_dir)/${env_prefix}-kit.zip"
+            fi
+            if declare -F tunnel_users_is_managed >/dev/null 2>&1 && tunnel_users_is_managed "$env_prefix"; then
+                tunnel_users_remove_one "$env_prefix" || log_warn "Could not remove managed tunnel account '${env_prefix}'."
+            fi
         fi
     fi
 
@@ -3958,6 +3965,16 @@ destroy_menu() {
             [[ "$maas_profile" == "training" ]] || maas_profile="demo"
             envs+=("MAAS ${maas_profile} (${MAAS_VM} + ${MAAS_NETWORK})")
             maas_index=${#envs[@]}
+        fi
+
+        local -a managed_tunnels=()
+        if declare -F tunnel_users_list >/dev/null 2>&1; then
+            mapfile -t managed_tunnels < <(tunnel_users_list)
+        fi
+        local tunnel_users_index=0
+        if (( ${#managed_tunnels[@]} > 0 )); then
+            envs+=("Student SSH tunnel accounts (${#managed_tunnels[@]} OS accounts: ${managed_tunnels[0]}..${managed_tunnels[$((${#managed_tunnels[@]} - 1))]})")
+            tunnel_users_index=${#envs[@]}
         fi
 
         if [ ${#envs[@]} -eq 0 ]; then
@@ -4067,6 +4084,9 @@ destroy_menu() {
             if pkg_cache_installed; then
                 pkg_cache_destroy 0 || return 1
             fi
+            if declare -F tunnel_users_remove_all >/dev/null 2>&1; then
+                tunnel_users_remove_all quiet || return 1
+            fi
             if [[ -n "${TRAINING_ACCESS_DIR:-}" && ( "$TRAINING_ACCESS_DIR" == *"/lab-automation/"* || "$TRAINING_ACCESS_DIR" == "${LAB_OUTPUT_DIR:-}" ) ]]; then
                 rm -rf -- "$TRAINING_ACCESS_DIR"
             fi
@@ -4123,6 +4143,17 @@ destroy_menu() {
             continue
         fi
 
+        if (( env_idx == tunnel_users_index && tunnel_users_index > 0 )); then
+            log_warn "This removes ${#managed_tunnels[@]} managed student OS tunnel account(s): ${managed_tunnels[*]}"
+            read -r -p "Type 'yes' to remove all managed student tunnel accounts: " destroy_confirm || destroy_confirm=""
+            [[ "$destroy_confirm" == "yes" ]] || { echo "Cancelled."; continue; }
+            tunnel_users_remove_all || return 1
+            if tofu workspace list 2>/dev/null | grep -q '_training-'; then
+                tb_write_access_cards || log_warn "Could not refresh participant access cards."
+            fi
+            continue
+        fi
+
         if ! parse_workspace_metadata "$selected_env" >/dev/null; then
             log_warn "Workspace name is not recognized as a managed lab: ${selected_env}"
             return 1
@@ -4165,6 +4196,7 @@ environment_management_menu() {
         print_menu_group "Classroom & Host Readiness"
         echo "    5) Regenerate participant cards & kits (SSH tunnels & optional Pro tokens)"
         echo "    6) Host & network preflight check (KVM, LXD, firewall & allowlist)"
+        echo "    8) Student SSH tunnel accounts (create/sync/remove isolated OS logins)"
         echo ""
         print_menu_group "Teardown"
         echo "    7) Destroy environments (single, prefix 'p', or destroy ALL 'a')"
@@ -4184,16 +4216,17 @@ environment_management_menu() {
                 ;;
             6) run_preflight || return $? ;;
             7) destroy_menu || return $? ;;
+            8) tunnel_users_menu || return $? ;;
             0 | "")
                 echo "Cancelled."
                 return 0
                 ;;
             *)
                 if ! stdin_is_tty; then
-                    log_warn "Invalid management selection '${choice}'. Enter a number from 0 to 7."
+                    log_warn "Invalid management selection '${choice}'. Enter a number from 0 to 8."
                     return 1
                 fi
-                echo "Invalid selection. Enter a number from 0 to 7."
+                echo "Invalid selection. Enter a number from 0 to 8."
                 ;;
         esac
     done
@@ -4936,6 +4969,8 @@ Usage:
   ${cmd} --progress               Show live student lab status & readiness table
   ${cmd} --cards [--pro-tokens FILE] [--host-address HOST]
                                   Generate/refresh participant cards & zip kits
+  ${cmd} --tunnel-users [status|sync|create <pfx> <N>|remove]
+                                  Manage isolated student OS SSH tunnel accounts
   ${cmd} --start <target>         Start <lab>, <prefix>, service, or 'all'
   ${cmd} --stop <target>          Stop <lab>, <prefix>, service, or 'all'
   ${cmd} --reset-demos            Reset installed MAAS, COS, Landscape & DR demos
@@ -5013,6 +5048,11 @@ main() {
             --cards)
                 shift
                 tb_cli_main --cards "$@"
+                exit $?
+                ;;
+            --tunnel-users)
+                shift
+                tunnel_users_cli "$@"
                 exit $?
                 ;;
             --cache)
@@ -5102,6 +5142,7 @@ source "${SCRIPT_DIR}/scripts/landscape.sh"
 source "${SCRIPT_DIR}/scripts/cos.sh"
 source "${SCRIPT_DIR}/scripts/maas.sh"
 source "${SCRIPT_DIR}/scripts/lab_overview.sh"
+source "${SCRIPT_DIR}/scripts/tunnel_users.sh"
 source "${SCRIPT_DIR}/scripts/training_bundle.sh"
 source "${SCRIPT_DIR}/scripts/preflight.sh"
 source "${SCRIPT_DIR}/scripts/power_management.sh"

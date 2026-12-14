@@ -16,7 +16,9 @@ classroom in one unattended run:
 
 1. **Upfront prompts (~60 seconds):** collects base name (`student`), student
    count, nodes per lab, which shared services to enable in `training` mode
-   (Cluster Manager, Landscape, COS Lite, MAAS), network layout, and sizing.
+   (Cluster Manager, Landscape, COS Lite, MAAS), whether to create isolated
+   per-student OS SSH tunnel accounts (`student01..NN`, zero `sudo`, never in
+   `lxd`), network layout, and sizing.
 2. **Unified capacity check:** subtracts pending shared-service VMs from the
    host budget before sizing student MicroCloud labs, and enables the automatic
    host APT/image cache (`lab-pkg-cache`).
@@ -33,13 +35,15 @@ classroom in one unattended run:
    - `./output/instructor/instructor-summary.txt`: instructor-only admin URLs,
      passwords, and host-wide `sshuttle` command.
 
-### Refreshing Cards, Tunnel Host Address & Ubuntu Pro Tokens
+### Refreshing Cards, Tunnel Accounts & Ubuntu Pro Tokens
 
-Regenerate cards and `.zip` kits anytime (for example after adding Kubernetes
-training labs in a 7-day class, setting a public host address, or attaching
-personal Ubuntu Pro tokens from a `0600` 1-token-per-line file):
+Provision or sync isolated OS SSH tunnel accounts (`student01..NN`, locked
+password, authorized with `id_rsa_lab.pub`, no `sudo` / `lxd` group) and
+regenerate cards and `.zip` kits anytime (each student's `connect.sh` and
+`connect.ps1` automatically use their own `studentXX@<HOST_IP>` tunnel login):
 
 ```bash
+lab-automation --tunnel-users sync --host-address 203.0.113.50
 lab-automation --cards --host-address 203.0.113.50 --pro-tokens ~/pro-tokens.txt
 ```
 

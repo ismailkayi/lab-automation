@@ -160,6 +160,15 @@ tb_collect_inputs() {
         fi
     fi
 
+    if stdin_is_tty && [[ -z "${TB_CREATE_TUNNEL_USERS+set}" ]]; then
+        TB_CREATE_TUNNEL_USERS=0
+        if tb_ask_yes_no "Create isolated OS SSH tunnel accounts (${TB_PREFIX}01..$(printf '%s%02d' "$TB_PREFIX" "$TB_LAB_COUNT"), no sudo/lxd)?" y; then
+            TB_CREATE_TUNNEL_USERS=1
+        fi
+    else
+        TB_CREATE_TUNNEL_USERS="${TB_CREATE_TUNNEL_USERS:-0}"
+    fi
+
     if stdin_is_tty && [[ -z "${TB_PRO_TOKENS_FILE+set}" ]]; then
         while true; do
             read -r -p "Ubuntu Pro tokens file (optional, 1 token per line, Enter to skip): " reply || reply=""
@@ -994,6 +1003,10 @@ tb_write_access_cards() {
     for p_idx in "${!participants[@]}"; do
         lab="${participants[$p_idx]}"
         card="${TRAINING_CARDS_DIR}/${lab}.txt"
+        local card_host_user="$host_user"
+        if declare -F tunnel_users_is_managed >/dev/null 2>&1 && tunnel_users_is_managed "$lab"; then
+            card_host_user="$lab"
+        fi
         env_labels=()
         [[ -n "${mc_ws_map[$lab]:-}" ]] && env_labels+=("MicroCloud 3 LTS")
         [[ -n "${snap_ws_map[$lab]:-}" ]] && env_labels+=("Canonical K8s (Snap)")
@@ -1097,9 +1110,9 @@ tb_write_access_cards() {
                 echo ""
                 echo "  [Browser Access from Your Laptop (SSH Tunnel)]"
                 echo "  Linux / macOS (sshuttle):"
-                echo "    sshuttle -r ${host_user}@${host_addr} --ssh-cmd \"ssh -i ~/.ssh/id_rsa_lab\" ${card_cidrs[*]}"
+                echo "    sshuttle -r ${card_host_user}@${host_addr} --ssh-cmd \"ssh -i ~/.ssh/id_rsa_lab\" ${card_cidrs[*]}"
                 echo "  Windows / SOCKS5 proxy (localhost:1080):"
-                echo "    ssh -i ~/.ssh/id_rsa_lab -D 1080 -N ${host_user}@${host_addr}"
+                echo "    ssh -i ~/.ssh/id_rsa_lab -D 1080 -N ${card_host_user}@${host_addr}"
             fi
 
             if [[ -n "${mc_ws_map[$lab]:-}" ]]; then
@@ -1334,7 +1347,7 @@ tb_write_access_cards() {
         chmod 600 "$card"
         tb_build_participant_kit "$lab" "$card" "${kits_dir}/${lab}-kit.zip" \
             "${mc_ws_map[$lab]:-}" "$ls_email" "$cos_ip" "$cos_rw" \
-            "$host_user" "$host_addr" "${card_cidrs[*]}" "$kit_nodes_spec" || return 1
+            "$card_host_user" "$host_addr" "${card_cidrs[*]}" "$kit_nodes_spec" || return 1
     done
 }
 
@@ -1389,6 +1402,7 @@ training_bundle_install() {
     print_section "Complete Training Environment Plan"
     print_kv "Participant labs" "${TB_LAB_COUNT} x ${MICROCLOUD_NODE_COUNT}-node MicroCloud training (${BATCH_USER_PREFIXES[0]}..${BATCH_USER_PREFIXES[$((TB_LAB_COUNT - 1))]})"
     print_kv "Shared services" "$(tb_selected_services_label)"
+    print_kv "Student tunnel accounts" "$( (( ${TB_CREATE_TUNNEL_USERS:-0} )) && echo "yes (${BATCH_USER_PREFIXES[0]}..${BATCH_USER_PREFIXES[$((TB_LAB_COUNT - 1))]}, unprivileged)" || echo "no (use instructor/existing SSH user)" )"
     print_kv "New service budget" "${pending_cpu} vCPU / $((pending_mem_mib / 1024)) GiB RAM / ${pending_disk_gib} GiB disk"
     print_batch_capacity_plan || return 1
     echo ""
@@ -1426,6 +1440,11 @@ training_bundle_install() {
 
     log_info "Step: Deploying ${TB_LAB_COUNT} MicroCloud training lab(s)..."
     run_batch_deployments || return 1
+
+    if (( ${TB_CREATE_TUNNEL_USERS:-0} == 1 )); then
+        log_info "Step: Provisioning isolated OS SSH tunnel accounts (${BATCH_USER_PREFIXES[0]}..${BATCH_USER_PREFIXES[$((TB_LAB_COUNT - 1))]})..."
+        tunnel_users_ensure_list "${BATCH_USER_PREFIXES[@]}" || log_warn "Could not create student tunnel accounts; run '${LAB_CLI_NAME:-./orchestrate.sh} --tunnel-users sync' manually."
+    fi
 
     tb_write_access_cards || log_warn "Could not generate participant access cards."
     lab_overview || log_warn "Could not show the lab overview. Run menu 13 > Environment details to retry."

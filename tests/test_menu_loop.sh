@@ -255,7 +255,7 @@ run_main() {
     [[ "$status" == 1 ]] || fail "An unknown action must fail, got $status"
     assert_contains "$output" "Invalid selection."
 )
-# Verify all 7 sub-actions inside the real environment_management_menu.
+# Verify all 8 sub-actions inside the real environment_management_menu.
 (
     lab_overview() { echo "sub_overview"; }
     lab_student_progress() { echo "sub_progress"; }
@@ -264,12 +264,13 @@ run_main() {
     tb_write_access_cards() { echo "sub_cards"; }
     run_preflight() { echo "sub_preflight"; }
     destroy_menu() { echo "sub_destroy"; }
+    tunnel_users_menu() { echo "sub_tunnel_users"; }
     TRAINING_CARDS_DIR="$TMP/cards"
-    env_out="$(environment_management_menu <<< $'1\n2\n3\n4\n5\n6\n7\n0' 2>&1)" || fail "environment_management_menu failed"
+    env_out="$(environment_management_menu <<< $'1\n2\n3\n4\n5\n6\n8\n7\n0' 2>&1)" || fail "environment_management_menu failed"
     for heading in "▸ Status & Visibility" "▸ Power & Demo Lifecycle" "▸ Classroom & Host Readiness" "▸ Teardown"; do
         assert_contains "$env_out" "$heading"
     done
-    for sub in sub_overview sub_progress sub_power sub_reset sub_cards sub_preflight sub_destroy; do
+    for sub in sub_overview sub_progress sub_power sub_reset sub_cards sub_preflight sub_tunnel_users sub_destroy; do
         assert_contains "$env_out" "$sub"
     done
 )
@@ -293,6 +294,9 @@ destroy_fixture() {
     landscape_instances() { :; }
     LANDSCAPE_SETTINGS="$TMP/missing-landscape.env"
     PKG_CACHE_SETTINGS="$TMP/missing-pkg-cache.env"
+    TUNNEL_USERS_STATE_DIR="$TMP/missing-tunnel-users"
+    TUNNEL_USERS_REGISTRY="$TUNNEL_USERS_STATE_DIR/managed-users.txt"
+    tunnel_users_list() { return 0; }
     tofu() {
         [[ "$*" == "workspace list" ]] || fail "Unexpected OpenTofu call: $*"
         cat "$TMP/workspaces"

@@ -54,7 +54,7 @@ Landscape UIs directly in your laptop browser.
 | **Automated Deployments (1–4)** | **1)** MicroCloud 3 LTS · **2)** MicroCloud 2-Site DR Demo (`sitea` ↔ `siteb` + optional Cluster Manager) · **3)** Canonical K8s (Snap) · **4)** Canonical K8s (Juju) | Turnkey clusters & live demos ready in minutes |
 | **Training Labs & Bundle (5–8)** | **5)** MicroCloud Training · **6)** K8s Snap Training · **7)** K8s Juju Training · **8)** **MicroCloud Classroom Bundle** | Clean VMs, disks & OVN uplinks where students install products themselves; Menu **8** builds the full class + shared services unattended |
 | **Shared & Demo Services (9–12)** | **9)** Cluster Manager · **10)** Landscape 26.04 · **11)** COS Lite (Grafana, Prometheus, Loki) · **12)** MAAS 3.8 | Each supports **`1) Demo`** (instructor walkthrough) or **`2) Training`** (multi-student classroom accounts) |
-| **Environment Management (13)** | Overview & logins · Live student progress · Start/Stop · Demo reset · Card/kit refresh · Preflight · Destroy | Single operational hub for everything running on the host |
+| **Environment Management (13)** | Overview & logins · Live student progress · Start/Stop · Demo reset · Card/kit refresh · Preflight · Student tunnel accounts · Destroy | Single operational hub for everything running on the host |
 
 ---
 
@@ -70,6 +70,8 @@ lab-automation --overview               # Show environment details, logins & OVN
 lab-automation --progress               # Live student cluster, DR, CM & Ubuntu Pro status
 lab-automation --cards [--pro-tokens FILE] [--host-address IP]
                                         # Refresh student cards & <lab>-kit.zip archives
+lab-automation --tunnel-users [status|sync|create|remove]
+                                        # Manage isolated student OS SSH tunnel accounts
 lab-automation --start <target|all>     # Start a lab, prefix (e.g. student), service, or all
 lab-automation --stop <target|all>      # Pause environments to free host RAM
 lab-automation --reset-demos            # Reset MAAS, COS, Landscape & 2-Site DR demos in place
@@ -164,8 +166,8 @@ curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/staging/i
 | `versions.env` | Single source of truth for all product channels and VM images |
 | `main.tf` | OpenTofu LXD infrastructure definitions |
 | `playbooks/` | Ansible playbooks for MicroCloud, K8s Snap, and K8s Juju |
-| `scripts/` | Modular handlers (`remote.sh`, `self_update.sh`, `training_bundle.sh`, `dr_demo.sh`, `cluster_manager.sh`, `landscape.sh`, `cos.sh`, `maas.sh`, `lab_overview.sh`, `power_management.sh`, `preflight.sh`, `pkg_cache.sh`) |
-| `tests/` | 15 automated unit & integration test suites |
+| `scripts/` | Modular handlers (`remote.sh`, `self_update.sh`, `training_bundle.sh`, `tunnel_users.sh`, `dr_demo.sh`, `cluster_manager.sh`, `landscape.sh`, `cos.sh`, `maas.sh`, `lab_overview.sh`, `power_management.sh`, `preflight.sh`, `pkg_cache.sh`) |
+| `tests/` | 16 automated unit & integration test suites |
 
 </details>
 
@@ -176,4 +178,4 @@ curl -fsSL https://raw.githubusercontent.com/ismailkayi/lab-automation/staging/i
 - [**Lab Scenarios, Networking & Capacity Sizing**](docs/scenarios-and-networking.md) — Full vs. Training modes, MicroCloud 2-NIC/4-NIC & OVN uplinks, 2-Site DR Demo, Kubernetes Snap/Juju, and batch capacity rules
 - [**Shared Services, Classroom Bundle & Student Kits**](docs/shared-services-and-classroom.md) — Menu 8 Classroom Bundle, `connect.sh` / `connect.ps1`, Cluster Manager, Landscape, COS Lite, and MAAS (`Demo` & `Training` profiles)
 - [**Operations, Remote Mode, Updates & Troubleshooting**](docs/operations-and-troubleshooting.md) — Menu 13 tools, `--remote`, `--update`, `versions.env`, automatic download cache (`--cache`), and troubleshooting
-- [**Changelog**](CHANGELOG.md) — Release history (`v1.0.0` → `v1.2.0`)
+- [**Changelog**](CHANGELOG.md) — Release history (`v1.0.0` → `v1.2.1`)

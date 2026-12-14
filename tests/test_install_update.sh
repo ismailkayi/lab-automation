@@ -55,11 +55,11 @@ PY
     # with zero references to individual ./orchestrate.sh, ./prep_host.sh, or ./scripts/*.sh paths.
     help_out="$(cd /tmp && "$BIN_DIR/lab-automation" --help)"
     for flag in "lab-automation --prepare" "lab-automation --preflight" "lab-automation --overview" \
-        "lab-automation --progress" "lab-automation --cards" "lab-automation --remote" \
+        "lab-automation --progress" "lab-automation --cards" "lab-automation --tunnel-users" "lab-automation --remote" \
         "lab-automation --update" "lab-automation --uninstall" "lab-automation -h, --help"; do
         assert_contains "$help_out" "$flag"
     done
-    for sub in "" "--prepare" "--preflight" "--overview" "--progress" "--cards" \
+    for sub in "" "--prepare" "--preflight" "--overview" "--progress" "--cards" "--tunnel-users" \
         "--start" "--stop" "--reset-demos" "--cache" "--remote" "--update" "--uninstall" "--version"; do
         if [[ -n "$sub" ]]; then
             sub_help="$(cd /tmp && "$BIN_DIR/lab-automation" "$sub" --help)"
